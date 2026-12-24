@@ -21,7 +21,8 @@ class Change:
     key: str
     old: Any = _ABSENT
     new: Any = _ABSENT
-    comment: str | None = None
+    comment: str | None = None  # comment written with the new value
+    old_comment: str | None = None
 
     def describe(self) -> str:
         def fmt(v):
@@ -44,6 +45,8 @@ class Operations:
     """
 
     adapter: HeaderAdapter
+    #: Extra data a revision may need (e.g. a run's metadata.yml), supplied by the caller.
+    context: Any = None
     changes: list[Change] = field(default_factory=list)
 
     # -- reading -----------------------------------------------------------
@@ -68,12 +71,13 @@ class Operations:
         """Set ``key`` to ``value``; creates it if missing. Keeps the old comment by default."""
         u = self._u(unit)
         old = self.adapter.get(key, u, _ABSENT)
-        if comment is None and old is not _ABSENT:
-            comment = self.adapter.get_comment(key, u)
-        if old is not _ABSENT and _same(old, value):
+        old_comment = self.adapter.get_comment(key, u) if old is not _ABSENT else None
+        if comment is None:
+            comment = old_comment
+        if old is not _ABSENT and _same(old, value) and comment == old_comment:
             return
         self.adapter.set(key, value, u, comment)
-        self.changes.append(Change("set", u, key, old, value, comment))
+        self.changes.append(Change("set", u, key, old, value, comment, old_comment))
 
     def set_if_missing(self, key: str, value: Any, comment: str | None = None, unit: Unit | None = None) -> bool:
         """Add ``key`` only if absent. Returns whether it was added."""
@@ -91,7 +95,7 @@ class Operations:
         old = self.adapter.get(key, u)
         comment = self.adapter.get_comment(key, u)
         self.adapter.delete(key, u)
-        self.changes.append(Change("delete", u, key, old, _ABSENT, comment))
+        self.changes.append(Change("delete", u, key, old, _ABSENT, None, comment))
 
     def rename(self, old: str, new: str, unit: Unit | None = None, overwrite: bool = False) -> bool:
         """Rename a key, keeping its value and comment. No-op if ``old`` is absent."""
@@ -134,12 +138,16 @@ class Operations:
 
     # -- inversion ---------------------------------------------------------
     def revert(self, changes: list[Change]) -> None:
-        """Undo a list of recorded changes, newest first."""
+        """Undo a list of recorded changes, newest first.
+
+        Values and comments are restored; a key's position in the header may differ.
+        Edits made directly through ``op.adapter`` are not recorded and cannot be undone.
+        """
         for ch in reversed(changes):
             if ch.old is _ABSENT:
                 self.delete(ch.key, unit=ch.unit)
             else:
-                self.set(ch.key, ch.old, ch.comment, unit=ch.unit)
+                self.set(ch.key, ch.old, ch.old_comment or "", unit=ch.unit)
 
 
 def _same(a: Any, b: Any) -> bool:

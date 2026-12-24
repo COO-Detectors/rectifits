@@ -3,7 +3,8 @@
 Example::
 
     [rectifits]
-    versions = "migrations/versions"   # revision scripts
+    versions = "migrations/versions"   # revision scripts...
+    # package = "dtu"                  # ...or an installed revision package instead
     files = ["data/**/*.fits"]         # globs, relative to this file
     stamp = "both"                     # "file" | "sidecar" | "both"
     stamp_key = "RECTREV"              # FITS keyword / HDF5 attribute
@@ -28,6 +29,8 @@ class Config:
     stamp: str = "file"
     stamp_key: str | None = None
     sidecar: Path | None = None
+    package: str | None = None
+    path: Path | None = None
 
     @property
     def uses_file_stamp(self) -> bool:
@@ -70,4 +73,6 @@ def load_config(path: Path | None = None) -> Config:
         stamp=stamp,
         stamp_key=data.get("stamp_key"),
         sidecar=root / sidecar,
+        package=data.get("package"),
+        path=path.resolve(),
     )

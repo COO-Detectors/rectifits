@@ -13,7 +13,8 @@ from pathlib import Path
 from rectifits import runner
 from rectifits.adapters import adapter_for
 from rectifits.config import CONFIG_NAME, Config, load_config
-from rectifits.revision import RevisionError, RevisionGraph
+from rectifits.library import Rectifier, from_config
+from rectifits.revision import RevisionError
 from rectifits.stamp import StampStore
 
 CONFIG_TEMPLATE = """\
@@ -70,10 +71,10 @@ upgrade:
 """
 
 
-def _graph(cfg: Config) -> RevisionGraph:
-    if not cfg.versions.is_dir():
+def _rf(cfg: Config) -> Rectifier:
+    if not cfg.package and not cfg.versions.is_dir():
         raise SystemExit(f"Versions directory {cfg.versions} not found; run 'rectifits init'")
-    return RevisionGraph.from_directory(cfg.versions)
+    return from_config(cfg.path)
 
 
 def _short(rev: str | None) -> str:
@@ -95,7 +96,8 @@ def cmd_init(args) -> int:
 
 def cmd_revision(args) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
+    rf = _rf(cfg)
+    graph, versions = rf.graph, rf.versions
     rev = uuid.uuid4().hex[:12]
     if args.head:
         down = graph.resolve(args.head)
@@ -109,18 +111,19 @@ def cmd_revision(args) -> int:
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     msg = args.message.replace('"', "'")
     if args.yaml:
-        path = cfg.versions / f"{rev}_{slug}.yaml"
+        path = versions / f"{rev}_{slug}.yaml"
         path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=down or "null", message=msg, created=created))
     else:
-        path = cfg.versions / f"{rev}_{slug}.py"
+        path = versions / f"{rev}_{slug}.py"
         path.write_text(PY_TEMPLATE.format(rev=rev, down=down, down_str=down or "<base>", message=msg, created=created))
-    print(f"Created {path.relative_to(cfg.root)}")
+    print(f"Created {path}")
     return 0
 
 
 def cmd_merge(args) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
+    rf = _rf(cfg)
+    graph = rf.graph
     parents = tuple(graph.resolve(r) for r in (args.revisions or graph.heads))
     if len(parents) < 2:
         print("Need at least two revisions to merge", file=sys.stderr)
@@ -128,9 +131,9 @@ def cmd_merge(args) -> int:
     rev = uuid.uuid4().hex[:12]
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
     msg = (args.message or "merge " + ", ".join(p[:8] for p in parents)).replace('"', "'")
-    path = cfg.versions / f"{rev}_merge.py"
+    path = rf.versions / f"{rev}_merge.py"
     path.write_text(PY_TEMPLATE.format(rev=rev, down=parents, down_str=", ".join(parents), message=msg, created=created))
-    print(f"Created {path.relative_to(cfg.root)}")
+    print(f"Created {path}")
     return 0
 
 
@@ -158,7 +161,7 @@ def _report(results, dry_run: bool, verbose: bool) -> int:
 
 def _migrate(args, direction: str) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
+    rf = _rf(cfg)
     # `rectifits upgrade data/a.fits` means "upgrade this file to head".
     if direction == "up" and args.target != "head" and Path(args.target).exists():
         args.files = [args.target, *args.files]
@@ -167,7 +170,7 @@ def _migrate(args, direction: str) -> int:
     if not files:
         print("No files matched", file=sys.stderr)
         return 1
-    results = runner.migrate(cfg, graph, files, args.target, direction, dry_run=args.dry_run, backup=args.backup)
+    results = runner.migrate(cfg, rf, files, args.target, direction, dry_run=args.dry_run, backup=args.backup)
     return _report(results, args.dry_run, args.verbose)
 
 
@@ -181,13 +184,14 @@ def cmd_downgrade(args) -> int:
 
 def cmd_current(args) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
+    rf = _rf(cfg)
+    graph = rf.graph
     store = StampStore(cfg)
     counts: Counter[str] = Counter()
     for path in cfg.resolve_files(args.files):
         try:
-            with adapter_for(path, writable=False, stamp_key=cfg.stamp_key) as a:
-                rev = store.read(path, a)
+            with adapter_for(path, writable=False, stamp_key=cfg.stamp_key or rf.stamp_key) as a:
+                rev = runner.current_revision(rf, store, path, a)
             label = _short(rev) + ("" if rev is None or rev in graph.revs else " (unknown!)")
         except Exception as e:
             label = f"error: {type(e).__name__}: {e}"
@@ -203,7 +207,7 @@ def cmd_current(args) -> int:
 
 def cmd_history(args) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
+    graph = _rf(cfg).graph
     heads = set(graph.heads)
     for rid in reversed(graph._order):
         r = graph.revs[rid]
@@ -222,16 +226,15 @@ def cmd_history(args) -> int:
 
 def cmd_heads(args) -> int:
     cfg = load_config(args.config)
-    for h in _graph(cfg).heads:
+    for h in _rf(cfg).graph.heads:
         print(h)
     return 0
 
 
 def cmd_stamp(args) -> int:
     cfg = load_config(args.config)
-    graph = _graph(cfg)
     files = cfg.resolve_files(args.files)
-    results = runner.stamp(cfg, graph, files, args.target)
+    results = runner.stamp(cfg, _rf(cfg), files, args.target)
     bad = 0
     for r in results:
         if r.error:
@@ -298,7 +301,7 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     try:
         return args.fn(args)
-    except (RevisionError, FileNotFoundError, ValueError) as e:
+    except (RevisionError, FileNotFoundError, ValueError, LookupError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

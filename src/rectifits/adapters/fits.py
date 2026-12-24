@@ -48,13 +48,27 @@ class FitsAdapter(HeaderAdapter):
         # migration never leaves a half-edited file behind.
         # TODO: in-place fast path when header padding allows (large files).
         self._hdul = fits.open(self.path, mode="readonly", memmap=True)
+        self._owned = True
         self._touched: set[int] = set()
+
+    @classmethod
+    def from_hdulist(cls, hdul: fits.HDUList, stamp_key: str | None = None) -> "FitsAdapter":
+        """Wrap an HDUList the caller already has. Edits go straight into its headers;
+        the adapter never writes to disk and never closes the HDUList."""
+        self = cls.__new__(cls)
+        filename = hdul.filename()
+        HeaderAdapter.__init__(self, Path(filename) if filename else None, writable=False)
+        self.stamp_key = stamp_key or DEFAULT_STAMP_KEY
+        self._hdul = hdul
+        self._owned = False
+        self._touched = set()
+        return self
 
     # -- helpers -----------------------------------------------------------
     def _index(self, unit: Unit) -> int:
         if isinstance(unit, int):
             if not 0 <= unit < len(self._hdul):
-                raise KeyError(f"{self.path.name}: no HDU {unit}")
+                raise KeyError(f"{self.path.name if self.path else 'HDUList'}: no HDU {unit}")
             return unit
         return self._hdul.index_of(unit)
 
@@ -138,4 +152,5 @@ class FitsAdapter(HeaderAdapter):
             tmp.unlink(missing_ok=True)
 
     def close(self) -> None:
-        self._hdul.close()
+        if self._owned:
+            self._hdul.close()

@@ -7,7 +7,7 @@ When a pipeline writes bad or outdated headers, write a *revision* that fixes th
 then bring every file to the latest revision. Each file records which revision it
 is at, so the same command works on a mix of old and new files, and can be undone.
 
-> Status: early development. FITS is the primary target; HDF5 support is minimal.
+> Status: early development. FITS is the primary target; HDF5 support is minimal (CLI only).
 
 ## Quick start
 
@@ -21,6 +21,60 @@ rectifits upgrade                    # apply
 rectifits current                    # how many files are at each revision
 rectifits downgrade -1               # undo the latest revision
 ```
+
+## Two ways to use it
+
+**Command line** (`rectifits upgrade`) rewrites files on disk, as above.
+
+**Python library** fixes the headers of FITS data you already have open, in memory,
+without touching the file:
+
+```python
+import rectifits
+from astropy.io import fits
+
+rf = rectifits.load("dtu")            # installed revision package, module, rectifits.toml or versions dir
+
+with fits.open(path) as hdul:         # read-only
+    result = rf.upgrade(hdul)         # in place; result.changes lists every edit
+    hdul[0].header["MJD-OBS"]
+
+with rf.open(path) as hdul:           # open read-only and upgrade in one step
+    print(hdul.rectifits.applied)
+
+fixed = rf.upgrade(hdul, copy=True).hdul   # leave the open HDUList alone
+```
+
+- Edits are in place by default. `copy=True` works on copied headers (compressed images are
+  decompressed into the copy).
+- An HDUList opened with `mode="update"` is refused unless you pass `copy=True` or
+  `allow_update=True`, because astropy would write the fixes back to the file on close.
+- If a revision fails, every edit already made is undone before the error is raised.
+- `CHECKSUM`/`DATASUM` are left stale. `hdul.writeto(out, checksum=True)` recomputes them.
+- The fixed headers carry the revision stamp (`RECTREV`), so later code can tell they were corrected.
+
+## Revision packages
+
+Instrument-specific revisions live in their own installable package, registered under an
+entry point, so the library and the CLI can both find them:
+
+```toml
+# the revision package's pyproject.toml
+[project.entry-points."rectifits.revisions"]
+dtu = "dtu_rectifits"
+```
+
+```toml
+# a data project's rectifits.toml
+[rectifits]
+package = "dtu"
+files = ["**/*.fits"]
+```
+
+The package can define `VERSIONS` (default `<package>/versions`), `STAMP_KEY`,
+`detect_start(adapter)` (the revision of an unstamped file, e.g. from which writer version
+made it), and `load_context(path)` (data revisions read as `op.context`, e.g. the run's
+`metadata.yml`). See `src/rectifits/library.py`.
 
 ## Revisions
 

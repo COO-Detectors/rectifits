@@ -21,8 +21,8 @@ class HeaderAdapter(ABC):
     #: Unit used when an op does not name one.
     default_unit: Unit = 0
 
-    def __init__(self, path: Path, writable: bool):
-        self.path = Path(path)
+    def __init__(self, path: Path | None, writable: bool):
+        self.path = Path(path) if path is not None else None
         self.writable = writable
 
     # -- keys -------------------------------------------------------------
