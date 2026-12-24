@@ -186,3 +186,38 @@ def test_symlinked_files_keep_their_name_and_are_not_written(project, capsys):
     assert "symlink" in capsys.readouterr().out
     assert target.read_bytes() == before
     assert (project / "data" / "a.fits").is_symlink()
+
+
+def test_scaled_compressed_images_can_be_written(project):
+    """BZERO-scaled (unsigned) data, plain and tile-compressed: astropy can't write these
+    memory-mapped, so writable files are opened without memmap. Data must survive."""
+    raw = np.arange(40, dtype="u4").reshape(5, 8) + 3_000_000_000
+    path = project / "data" / "scaled.fits"
+    fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(raw, name="U32"),
+                  fits.CompImageHDU(raw, name="CMP")]).writeto(path)
+    write_rev(project, "r1.py", 'revision = "r1"\ndown_revision = None\n'
+              'def upgrade(op):\n    op.set("FIXED", True)\n'
+              'def downgrade(op):\n    op.delete("FIXED")\n')
+    assert main(["upgrade", "head", "data/scaled.fits"]) == 0
+    with fits.open(path) as hdul:
+        assert hdul[0].header["FIXED"] is True
+        assert (hdul["U32"].data == raw).all() and (hdul["CMP"].data == raw).all()
+
+
+def test_failed_write_leaves_sidecar_alone(project, monkeypatch):
+    """The sidecar must never claim a revision the file didn't get."""
+    from rectifits.adapters.fits import FitsAdapter
+
+    write_rev(project, "r1.py", 'revision = "r1"\ndown_revision = None\n'
+              'def upgrade(op):\n    op.set("FIXED", True)\n'
+              'def downgrade(op):\n    op.delete("FIXED")\n')
+
+    def boom(self):
+        raise OSError("disk full")
+
+    with monkeypatch.context() as m:
+        m.setattr(FitsAdapter, "commit", boom)
+        assert main(["upgrade", "head", "data/a.fits"]) == 1
+    manifest = project / "rectifits-manifest.json"
+    assert not manifest.exists() or "a.fits" not in manifest.read_text()
+    assert main(["current"]) == 0  # no stamp mismatch

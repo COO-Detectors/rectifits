@@ -65,7 +65,9 @@ class FitsAdapter(HeaderAdapter):
         # next to the original and atomically renames it into place, so a failed
         # migration never leaves a half-edited file behind.
         # TODO: in-place fast path when header padding allows (large files).
-        self._hdul = fits.open(self.path, mode="readonly", memmap=True)
+        # Writing needs the data in memory: astropy can't write memory-mapped images
+        # that carry BZERO/BSCALE/BLANK. Read-only use (dry runs) stays memory-mapped.
+        self._hdul = fits.open(self.path, mode="readonly", memmap=not writable)
         self._owned = True
         self._touched: set[int] = set()
 

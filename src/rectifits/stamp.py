@@ -60,10 +60,12 @@ class StampStore:
         return in_file if self.config.uses_file_stamp else in_side
 
     def write(self, file: Path, adapter: HeaderAdapter, revision: str | None) -> None:
-        """Record ``revision``. The in-file stamp is committed with the adapter;
-        the sidecar is only updated in memory until ``save()``."""
+        """Record ``revision`` and commit the file: the in-file stamp goes into the
+        adapter, which is committed, and only then is the sidecar updated (in memory
+        until ``save()``), so a failed write never leaves the sidecar ahead of the file."""
         if self.config.uses_file_stamp:
             adapter.write_stamp(revision)
+        adapter.commit()
         if self.sidecar:
             self.sidecar.set(file, revision)
 

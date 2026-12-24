@@ -67,8 +67,7 @@ def _migrate_one(config, rf, store, path, target, direction, dry_run, backup) ->
         if r.applied and not dry_run:
             if backup:
                 shutil.copy2(path, path.with_name(path.name + ".bak"))
-            store.write(path, adapter, r.end)
-            adapter.commit()
+            store.write(path, adapter, r.end)  # commits, then updates the sidecar
         return result
 
 
@@ -83,7 +82,6 @@ def stamp(config: Config, rf: Rectifier, files: list[Path], target: str) -> list
             with adapter_for(path, writable=True, stamp_key=stamp_key) as adapter:
                 before = adapter.read_stamp() if config.uses_file_stamp else store.sidecar.get(path)
                 store.write(path, adapter, dest)
-                adapter.commit()
             results.append(FileResult(path, before, dest))
         except Exception as e:
             results.append(FileResult(path, None, None, error=f"{type(e).__name__}: {e}"))
