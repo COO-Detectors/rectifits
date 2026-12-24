@@ -103,7 +103,8 @@ def load_yaml(path: Path) -> Revision:
 
 
 class RevisionGraph:
-    def __init__(self, revisions: list[Revision]):
+    def __init__(self, revisions: list[Revision], source: Path | None = None):
+        self.source = source  # where the revisions were loaded from, for messages
         self.revs: dict[str, Revision] = {}
         for r in revisions:
             if r.id in self.revs:
@@ -127,7 +128,7 @@ class RevisionGraph:
                 revs.append(load_python(p))
             elif p.suffix in (".yaml", ".yml"):
                 revs.append(load_yaml(p))
-        return cls(revs)
+        return cls(revs, source=directory)
 
     # -- queries -----------------------------------------------------------
     @property
@@ -157,6 +158,12 @@ class RevisionGraph:
             return None
         if spec == "head":
             heads = self.heads
+            if not heads:
+                where = f" in {self.source}" if self.source else ""
+                raise RevisionError(
+                    f"No revisions found{where}. To use an installed revision package, "
+                    "put package = \"<name>\" in rectifits.toml instead of versions."
+                )
             if len(heads) != 1:
                 raise RevisionError(f"Multiple heads {heads}; name one, or add a merge revision")
             return heads[0]

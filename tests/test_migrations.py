@@ -285,3 +285,9 @@ def test_copy_to_dry_run_copies_nothing(project):
     assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out", "--dry-run"]) == 0
     assert not (project / "out").exists()
     assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out", "--backup"]) == 2
+
+
+def test_empty_versions_dir_says_so(project, capsys):
+    assert main(["upgrade", "head", "data/a.fits"]) == 1
+    out = capsys.readouterr().out
+    assert "No revisions found in" in out and "package =" in out
