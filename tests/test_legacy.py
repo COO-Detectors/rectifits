@@ -198,3 +198,40 @@ def test_force_delete_of_legacy_key():
     assert "IMAGE_TYPE" in hdul[0].header  # only marked
     op.delete("IMAGE_TYPE", force=True)
     assert "IMAGE_TYPE" not in hdul[0].header
+
+
+def test_roundtrip_through_disk_with_truncated_markers(tmp_path):
+    """Markers and comments longer than the card are cut when written; downgrades must
+    still recognise them."""
+    v = tmp_path / "versions"
+    write(v, "a.py", '''
+revision = "longrevision01"
+down_revision = None
+def upgrade(op):
+    op.rename("integrate_illum_ms", "ARC integrate_illum_ms")
+    op.rename("DETSEC", "OLD_DETSEC_FROM_THE_WRITER")
+    op.deprecate("OLD_DETSEC_FROM_THE_WRITER", replacement="DATASEC_REPLACEMENT_KEY")
+    op.set("NOTE", 1.0, "a comment far too long to fit on this card next to its value, so FITS cuts it")
+def downgrade(op):
+    if op.comment_is("NOTE", "a comment far too long to fit on this card next to its value, so FITS cuts it"):
+        op.delete("NOTE")
+    op.undeprecate("OLD_DETSEC_FROM_THE_WRITER")
+    op.rename("OLD_DETSEC_FROM_THE_WRITER", "DETSEC")
+    op.rename("ARC integrate_illum_ms", "integrate_illum_ms")
+''')
+    rf = Rectifier(RevisionGraph.from_directory(v), legacy_keys=["integrate_illum_ms"], versions=v)
+    h = fits.Header()
+    h.append(("integrate_illum_ms", 800))
+    h["DETSEC"] = "[-1:-4106:-1,-50:-1075:-1]"
+    original = [(c.keyword, c.value, c.comment) for c in h.cards]
+    path = tmp_path / "f.fits"
+    with fits.HDUList([fits.PrimaryHDU(header=h)]) as hdul:
+        rf.upgrade(hdul)
+        hdul.writeto(path)
+    with fits.open(path) as hdul:
+        marker = hdul[0].header.comments["integrate_illum_ms"]
+        assert marker.startswith("DEPRECATED[longrevision01]: use ARC") and not marker.endswith("_ms")  # cut
+        rf.downgrade(hdul, "base")
+        after = [(c.keyword, c.value, c.comment) for c in hdul[0].header.cards
+                 if c.keyword not in ("RECTREV", "SIMPLE", "BITPIX", "NAXIS", "EXTEND")]
+    assert after == original, after

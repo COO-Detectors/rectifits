@@ -35,7 +35,11 @@ _ABSENT = object()
 #: Namespace for corrected copies of legacy keys: ``HIERARCH FIX <KEY>``.
 FIX_PREFIX = "FIX"
 #: Comment marker on deprecated cards.
-DEPRECATED_RE = re.compile(r"^DEPRECATED\[(?P<rev>[^\]]*)\]:?\s*(?P<note>.*?)(?:\s\|\s?(?P<orig>.*))?$")
+# FITS cuts long comments at the card's end, so a marker may lose any tail, even the
+# closing bracket: everything after "DEPRECATED[" is optional.
+DEPRECATED_RE = re.compile(
+    r"^DEPRECATED\[(?P<rev>[^\]]*)(?:\]:?\s*(?P<note>.*?)(?:\s\|\s?(?P<orig>.*))?)?$"
+)
 #: HISTORY lines archiving dropped cards: ``RFDROP <rev> <id> <i>/<n> |<chunk>|``.
 _ARCHIVE_RE = re.compile(
     r"^RFDROP (?P<rev>\S+) (?P<id>\d+) (?P<i>\d+)/(?P<n>\d+)(?: @(?P<pos>\d+))? \|(?P<chunk>.*)\|$"
@@ -100,6 +104,12 @@ class Deprecation:
     @property
     def replacement(self) -> str | None:
         return self.note[4:].strip() if self.note.startswith("use ") else None
+
+    def replaced_by(self, key: str) -> bool:
+        """Whether the marker names ``key`` as the replacement. FITS cuts comments at the
+        end of the 80-character card, so a written marker may hold only the start of
+        the name (``use ARC integrate_illum`` for ``ARC integrate_illum_ms``)."""
+        return comment_matches(self.replacement, _bare(key))
 
 
 @dataclass
@@ -194,6 +204,11 @@ class Operations:
         cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
         return cards[nth][2] if len(cards) > nth else None
 
+    def comment_is(self, key: str, text: str, unit: Unit | None = None, nth: int = 0) -> bool:
+        """Whether ``key``'s comment is ``text``, allowing for FITS having cut it at the
+        end of the card. Use this in downgrades to recognise cards a revision wrote."""
+        return comment_matches(self.get_comment(key, unit, nth), text)
+
     def set_comment(self, key: str, comment: str, unit: Unit | None = None, nth: int = 0) -> bool:
         """Set a card's comment. On a deprecated card the marker is kept and ``comment``
         becomes the original comment stored after its ``|``. Returns False if absent."""
@@ -255,7 +270,7 @@ class Operations:
 
         if self.is_legacy(new) and not same_name and self.adapter.has(new, u):
             dep = self._deprecation(new, u)
-            if dep is not None and dep.replacement and _bare(dep.replacement).upper() == _bare(old).upper():
+            if dep is not None and dep.replaced_by(old):
                 self._delete(old, u)
                 self._undeprecate(new, u, replacement=old)
                 return True
@@ -348,7 +363,7 @@ class Operations:
             seen[key.upper()] = n + 1
             m = DEPRECATED_RE.match(comment or "")
             if m:
-                out.append(Deprecation(key, n, m["rev"], m["note"], value, m["orig"] or ""))
+                out.append(Deprecation(key, n, m["rev"], m["note"] or "", value, m["orig"] or ""))
         return out
 
     def drop_deprecated(self, revisions: Iterable[str] | None = None, unit: Unit | None = None) -> int:
@@ -411,7 +426,8 @@ class Operations:
             image = "".join(groups[g][i] for i in sorted(groups[g]))
             card = fits.Card.fromstring(image.ljust(80 * max(1, -(-len(image) // 80))))
             m = DEPRECATED_RE.match(card.comment or "")
-            replacement = m["note"][4:].strip() if m and m["note"].startswith("use ") else None
+            note = (m["note"] or "") if m else ""
+            replacement = note[4:].strip() if note.startswith("use ") else None
             pos = positions.get(g)
             if pos is None and replacement and self.adapter.has(replacement, u):
                 pos = self.adapter.card_index(replacement, u)
@@ -502,7 +518,7 @@ class Operations:
 
     def _undeprecate(self, key: str, u: Unit, replacement: str) -> None:
         dep = self._deprecation(key, u)
-        if dep is not None and (dep.replacement or "").upper() == _bare(replacement).upper():
+        if dep is not None and dep.replaced_by(replacement):
             self._set_comment(key, dep.original_comment, u)
 
     def _original_comment(self, key: str, u: Unit, nth: int) -> str | None:
@@ -540,6 +556,15 @@ class Operations:
                 self.adapter.delete(ch.key, ch.unit)
             else:
                 self.adapter.set(ch.key, ch.old, ch.unit, ch.old_comment or "")
+
+
+def comment_matches(written: str | None, intended: str | None) -> bool:
+    """``written`` is ``intended``, possibly cut short when the card was written.
+    Case-insensitive; an empty ``written`` never matches."""
+    if not written or not intended:
+        return False
+    w, i = written.rstrip().upper(), intended.upper()
+    return w == i or (len(w) >= 2 and i.startswith(w))
 
 
 def _bare(key: str) -> str:

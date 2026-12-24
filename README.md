@@ -117,6 +117,7 @@ upgrade:
 | `op.set_if_missing(key, value, comment=, unit=)` | add only when absent |
 | `op.delete(key, unit=)` | remove |
 | `op.rename(old, new, unit=, nth=, duplicate_ok=)` | rename, keeping value, comment and position; `nth` picks one of duplicate cards (-1 = last); case-only renames allowed |
+| `op.comment_is(key, text, unit=)` | whether a card's comment is `text`, allowing for FITS cutting long comments; use in downgrades to recognise cards a revision wrote |
 | `op.get_comment(key, unit=)` / `op.set_comment(key, text, unit=)` | read or set a card's comment (on a deprecated card, sets the stored original after the marker) |
 | `op.get_all(key, unit=)` | values of every card with that name (FITS duplicates) |
 | `op.move(key, src, dst)` | move between HDUs / groups |
@@ -145,7 +146,7 @@ Some keys are read by code you can't change yet. A revision package lists them i
 - `op.delete(K)` only marks `K` deprecated; case-only renames are skipped
 
 Each kept card's comment becomes `DEPRECATED[<revision>]: use <replacement> | <old
-comment>` (cut at the 80-character card limit). Downgrades undo it with the inverse op
+comment>` (cut at the 80-character card limit; rectifits recognises a cut-off marker). Downgrades undo it with the inverse op
 (`op.set(K, original)`, `op.rename(NEW, K)`), which removes the copy and restores the old
 comment. Once downstream code has moved on, a later revision removes the cards:
 
