@@ -123,9 +123,36 @@ upgrade:
 | `op.history(text)` | add a FITS HISTORY card |
 | `op.commentary(kind=)` / `op.add_commentary(text, kind=)` / `op.delete_commentary(match, kind=)` | read, add or remove COMMENT/HISTORY cards (exact text, regex or predicate) |
 | `op.adapter.header(unit)` | raw astropy `Header`, for anything else |
+| `op.deprecate(key, replacement=, reason=)` | mark a card `DEPRECATED[<rev>]: use <replacement> \| <old comment>` without removing it |
+| `op.deprecated(unit=)` | every marked card (key, revision, replacement, value) |
+| `op.drop_deprecated(revisions=)` | remove marked cards, archiving each verbatim in `RFDROP` HISTORY lines |
+| `op.restore_dropped()` | put back what this revision dropped, at the old positions (for its downgrade) |
+| `op.get_raw(key)` | a legacy key's original value, ignoring its `FIX` copy |
 
 `unit` is an HDU index or EXTNAME for FITS, an object path for HDF5. Structural
 keywords (`NAXISn`, `BITPIX`, `TFORMn`, ...) are protected.
+
+### Legacy keys and deprecation
+
+Some keys are read by code you can't change yet. A revision package lists them in
+`LEGACY_KEYS`, and the ops then never remove or change those cards:
+
+- `op.rename(K, NEW)` keeps `K` and adds `NEW` right after it
+- `op.set(K, v)` with a different value keeps `K` and writes `v` to `HIERARCH FIX K`
+  right after it; `op.get(K)` returns the fixed value, `op.get_raw(K)` the original
+- `op.delete(K)` only marks `K` deprecated; case-only renames are skipped
+
+Each kept card's comment becomes `DEPRECATED[<revision>]: use <replacement> | <old
+comment>` (cut at the 80-character card limit). Downgrades undo it with the inverse op
+(`op.set(K, original)`, `op.rename(NEW, K)`), which removes the copy and restores the old
+comment. Once downstream code has moved on, a later revision removes the cards:
+
+```python
+def upgrade(op):
+    op.drop_deprecated(["dtu0005"])   # or no argument: every marked card
+def downgrade(op):
+    op.restore_dropped()              # brings back exactly what upgrade dropped
+```
 
 ### Helpers
 

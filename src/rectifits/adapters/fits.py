@@ -160,6 +160,62 @@ class FitsAdapter(HeaderAdapter):
         self._touched.add(idx)
         return self._occurrences(new, unit).index(i)
 
+    def cards(self, unit: Unit) -> list[tuple[str, Any, str | None]]:
+        return [(c.keyword, c.value, c.comment) for c in self.header(unit).cards
+                if c.keyword not in ("COMMENT", "HISTORY", "")]
+
+    def _nth_index(self, key: str, unit: Unit, nth: int) -> int:
+        occ = self._occurrences(key, unit)
+        try:
+            return occ[nth]
+        except IndexError:
+            raise KeyError(f"{key!r} has {len(occ)} occurrence(s); no occurrence {nth}") from None
+
+    def set_comment(self, key: str, comment: str, unit: Unit, nth: int = 0) -> None:
+        idx = self._index(unit)
+        i = self._nth_index(key, unit, nth)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", VerifyWarning)  # long comments are truncated
+            self._hdul[idx].header.comments[i] = comment
+        self._touched.add(idx)
+
+    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, unit: Unit) -> None:
+        if _is_protected(_bare(key)):
+            raise PermissionError(f"Refusing to add structural keyword {key!r}")
+        idx = self._index(unit)
+        i = self._nth_index(anchor, unit, nth)
+        card = fits.Card(_card_name(key), value, comment or "")
+        with warnings.catch_warnings(), log.log_to_list():
+            warnings.simplefilter("ignore", VerifyWarning)
+            self._hdul[idx].header.insert(i + 1, card)
+        self._touched.add(idx)
+
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, Any]:
+        if _is_protected(_bare(key)):
+            raise PermissionError(f"Refusing to delete structural keyword {key!r}")
+        idx = self._index(unit)
+        h = self._hdul[idx].header
+        i = self._nth_index(key, unit, nth)
+        image = h.cards[i].image
+        del h[i]
+        self._touched.add(idx)
+        return i, image
+
+    def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
+        idx = self._index(unit)
+        h = self._hdul[idx].header
+        c = card if isinstance(card, fits.Card) else fits.Card.fromstring(card)
+        with warnings.catch_warnings(), log.log_to_list():
+            warnings.simplefilter("ignore", VerifyWarning)
+            if position is None:
+                h.append(c, end=True)
+            else:
+                h.insert(position, c)
+        self._touched.add(idx)
+
+    def card_index(self, key: str, unit: Unit, nth: int = 0) -> int:
+        return self._nth_index(key, unit, nth)
+
     def keys(self, unit: Unit) -> Iterator[str]:
         return iter(k for k in self.header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))
 

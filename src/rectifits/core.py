@@ -44,6 +44,7 @@ def apply(
     direction: str = "up",
     context: Any = None,
     write_stamp: bool = True,
+    legacy: Any = (),
 ) -> ApplyResult:
     """Run every revision between ``current`` and ``target`` against ``adapter``.
 
@@ -55,10 +56,11 @@ def apply(
     if not revs:
         return result
 
-    op = Operations(adapter, context=context)
+    op = Operations(adapter, context=context, legacy=frozenset(legacy))
     old_stamp = adapter.read_stamp()
     try:
         for rev in revs:
+            op.revision = rev.id
             if direction == "up":
                 rev.upgrade(op)
             else:

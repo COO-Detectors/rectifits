@@ -28,6 +28,8 @@ The package may define:
   at, e.g. by recognising which writer version produced it
 - ``load_context(path: Path | None) -> Any``: data revisions can read as
   ``op.context``, e.g. the run's ``metadata.yml`` next to the file
+- ``LEGACY_KEYS``: keys downstream code reads. Revisions never remove or change
+  their original cards, only deprecate them (see :mod:`rectifits.ops`)
 """
 
 from __future__ import annotations
@@ -71,9 +73,12 @@ class Rectifier:
         load_context: Callable[[Path | None], Any] | None = None,
         name: str | None = None,
         versions: Path | None = None,
+        legacy_keys: list[str] | None = None,
     ):
         self.graph = graph
         self.versions = versions
+        #: Keys downstream code reads; revisions only deprecate them (see rectifits.ops).
+        self.legacy_keys = list(legacy_keys or [])
         self.stamp_key = stamp_key
         self.detect_start = detect_start
         self.load_context = load_context
@@ -162,7 +167,7 @@ class Rectifier:
         adapter = FitsAdapter.from_hdulist(work, self.stamp_key)
         current = self._start(adapter) if start is _UNSET else start
         r = core.apply(adapter, self.graph, current, target, direction,
-                       context=self._context(adapter.path, context))
+                       context=self._context(adapter.path, context), legacy=self.legacy_keys)
         return Result(r.start, r.end, r.applied, r.changes, hdul=work)
 
 
@@ -246,4 +251,5 @@ def _from_module(mod: types.ModuleType, name: str | None = None) -> Rectifier:
         load_context=getattr(mod, "load_context", None),
         name=name or mod.__name__,
         versions=Path(versions),
+        legacy_keys=getattr(mod, "LEGACY_KEYS", None),
     )

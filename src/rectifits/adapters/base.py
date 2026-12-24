@@ -63,6 +63,30 @@ class HeaderAdapter(ABC):
         self.set(new, value, unit, comment)
         return 0
 
+    # -- card-level access (positions, duplicates) ---------------------------
+    # Fallbacks for formats without ordered, duplicable cards (HDF5).
+    def cards(self, unit: Unit) -> list[tuple[str, Any, str | None]]:
+        """``(key, value, comment)`` for every keyword card, in order."""
+        return [(k, self.get(k, unit), self.get_comment(k, unit)) for k in self.keys(unit)]
+
+    def set_comment(self, key: str, comment: str, unit: Unit, nth: int = 0) -> None:
+        self.set(key, self.get(key, unit), unit, comment)
+
+    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, unit: Unit) -> None:
+        """Add ``key`` right after occurrence ``nth`` of ``anchor`` (fallback: anywhere)."""
+        self.set(key, value, unit, comment)
+
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, Any]:
+        """Remove one card; return ``(position, card)`` so :meth:`insert_card` can undo it."""
+        old = (key, self.get(key, unit), self.get_comment(key, unit))
+        self.delete(key, unit)
+        return None, old
+
+    def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
+        """Re-insert a card returned by :meth:`delete_card` (or parsed from its image)."""
+        key, value, comment = card
+        self.set(key, value, unit, comment)
+
     # -- commentary cards (FITS COMMENT/HISTORY) ----------------------------
     def commentary(self, kind: str, unit: Unit) -> list[str]:
         """Texts of every ``kind`` card (``COMMENT`` or ``HISTORY``) in ``unit``."""

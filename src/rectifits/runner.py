@@ -61,7 +61,8 @@ def _migrate_one(config, rf, store, path, target, direction, dry_run, backup) ->
         current = current_revision(rf, store, path, adapter)
         context = rf.load_context(path) if rf.load_context else None
         # The stamp store decides where the stamp goes (file, sidecar, both).
-        r = core.apply(adapter, rf.graph, current, target, direction, context=context, write_stamp=False)
+        r = core.apply(adapter, rf.graph, current, target, direction, context=context,
+                       write_stamp=False, legacy=rf.legacy_keys)
         result = FileResult(path, r.start, r.end, r.applied, r.changes)
         if r.applied and not dry_run:
             if backup:

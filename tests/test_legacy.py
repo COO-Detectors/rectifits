@@ -1,0 +1,155 @@
+"""Legacy keys, deprecation markers, dropping and restoring deprecated cards."""
+
+import pytest
+from astropy.io import fits
+
+from rectifits.library import Rectifier
+from rectifits.ops import Operations
+from rectifits.revision import RevisionGraph
+
+LEGACY = ["integrate_illum_ms", "SEQNUM", "etime_illum", "OLDKEY"]
+
+
+def header_file(tmp_path):
+    h = fits.Header()
+    h["SEQNUM"] = ("15", "sequence number")
+    h.append(("integrate_illum_ms", 800))
+    h.append(("etime_illum", "0.8"))
+    h["OLDKEY"] = 1
+    h["OTHER"] = "x"
+    p = tmp_path / "f.fits"
+    fits.PrimaryHDU(header=h).writeto(p)
+    return p
+
+
+def cards(hdul, unit=0):
+    return [(c.keyword, c.value, c.comment) for c in hdul[unit].header.cards]
+
+
+def images(hdul, unit=0):
+    """Cards as they would be written (comments longer than the card are cut)."""
+    return [c.image for c in hdul[unit].header.cards if c.keyword != "RECTREV"]
+
+
+def write(versions, name, body):
+    versions.mkdir(exist_ok=True)
+    (versions / name).write_text(body)
+
+
+@pytest.fixture
+def rf(tmp_path):
+    v = tmp_path / "versions"
+    write(v, "r1.py", '''
+revision = "r1"
+down_revision = None
+def upgrade(op):
+    op.rename("integrate_illum_ms", "ARC integrate_illum_ms")
+    op.set("SEQNUM", int(op.get("SEQNUM")))
+    op.transform("etime_illum", float)
+    op.rename("etime_illum", "ETIME_ILLUM")      # case only: skipped for legacy keys
+    op.delete("OLDKEY")
+def downgrade(op):
+    op.rename("ARC integrate_illum_ms", "integrate_illum_ms")
+    op.set("SEQNUM", str(op.get("SEQNUM")))
+    op.set("etime_illum", str(op.get("etime_illum")))
+''')
+    write(v, "r2.py", '''
+revision = "r2"
+down_revision = "r1"
+def upgrade(op):
+    op.drop_deprecated(["r1"])
+def downgrade(op):
+    op.restore_dropped()
+''')
+    return Rectifier(RevisionGraph.from_directory(v), legacy_keys=LEGACY, versions=v)
+
+
+def test_legacy_cards_kept_and_fixed_copies_added(rf, tmp_path):
+    with fits.open(header_file(tmp_path)) as hdul:
+        rf.upgrade(hdul, "r1")
+        h = hdul[0].header
+        kw = [c.keyword for c in h.cards]
+        # originals untouched in value, with machine-readable markers
+        assert h["integrate_illum_ms"] == 800
+        assert h.comments["integrate_illum_ms"] == "DEPRECATED[r1]: use ARC integrate_illum_ms"
+        assert h["SEQNUM"] == "15"
+        assert h.comments["SEQNUM"] == "DEPRECATED[r1]: use FIX SEQNUM | sequence number"
+        assert h["etime_illum"] == "0.8"
+        assert h.comments["OLDKEY"] == "DEPRECATED[r1]: obsolete"
+        # fixed copies directly after their originals
+        assert kw.index("ARC integrate_illum_ms") == kw.index("integrate_illum_ms") + 1
+        assert kw.index("FIX SEQNUM") == kw.index("SEQNUM") + 1
+        assert h["FIX SEQNUM"] == 15 and h.comments["FIX SEQNUM"] == "sequence number"
+        assert h["FIX ETIME_ILLUM"] == 0.8
+        assert "HIERARCH FIX SEQNUM = 15" in h.cards[kw.index("FIX SEQNUM")].image
+
+
+def test_op_reads_fixed_values_and_lists_deprecations(rf, tmp_path):
+    with fits.open(header_file(tmp_path)) as hdul:
+        rf.upgrade(hdul, "r1")
+        from rectifits.adapters.fits import FitsAdapter
+
+        op = Operations(FitsAdapter.from_hdulist(hdul), legacy=frozenset(LEGACY))
+        assert op.get("SEQNUM") == 15 and op.get_raw("SEQNUM") == "15"
+        deps = {d.key: (d.revision, d.replacement) for d in op.deprecated()}
+        assert deps == {
+            "SEQNUM": ("r1", "FIX SEQNUM"),
+            "integrate_illum_ms": ("r1", "ARC integrate_illum_ms"),
+            "etime_illum": ("r1", "FIX ETIME_ILLUM"),
+            "OLDKEY": ("r1", None),
+        }
+
+
+def test_downgrade_restores_exactly(rf, tmp_path):
+    with fits.open(header_file(tmp_path)) as hdul:
+        before = cards(hdul)
+        rf.upgrade(hdul, "r1")
+        rf.downgrade(hdul, "base")
+        after = [c for c in cards(hdul) if c[0] != "RECTREV"]
+    # r1's downgrade never un-deletes OLDKEY, so its marker stays; the rest is exact
+    assert [c for c in after if c[0] != "OLDKEY"] == [c for c in before if c[0] != "OLDKEY"]
+    assert dict((k, c) for k, _, c in after)["OLDKEY"] == "DEPRECATED[r1]: obsolete"
+
+
+def test_drop_and_restore_deprecated(rf, tmp_path):
+    with fits.open(header_file(tmp_path)) as hdul:
+        rf.upgrade(hdul, "r1")
+        at_r1 = images(hdul)
+        rf.upgrade(hdul, "r2")
+        h = hdul[0].header
+        assert "integrate_illum_ms" not in h and "SEQNUM" not in h and "OLDKEY" not in h
+        assert h["ARC integrate_illum_ms"] == 800 and h["FIX SEQNUM"] == 15
+        archive = [t for t in hdul[0].header["HISTORY"] if str(t).startswith("RFDROP r2 ")]
+        assert len(archive) >= 4 and all(len(str(t)) <= 72 for t in archive)
+        rf.downgrade(hdul, "r1")
+        restored = images(hdul)
+    assert restored == at_r1
+
+
+def test_failure_rolls_back_legacy_edits(rf, tmp_path):
+    (rf.versions / "r3.py").write_text(
+        'revision = "r3"\ndown_revision = "r2"\n'
+        'def upgrade(op):\n    op.rename("OTHER", "NEWOTHER")\n    raise RuntimeError("boom")\n'
+    )
+    rf.graph = RevisionGraph.from_directory(rf.versions)
+    with fits.open(header_file(tmp_path)) as hdul:
+        before = cards(hdul)
+        with pytest.raises(RuntimeError):
+            rf.upgrade(hdul)
+        assert cards(hdul) == before
+
+
+def test_long_revision_ids_and_hierarch_cards_roundtrip(tmp_path):
+    from rectifits.adapters.fits import FitsAdapter
+
+    h = fits.Header()
+    h.append(("summit_sci_is_integrating_long_name", "a fairly long string value here"))
+    hdul = fits.HDUList([fits.PrimaryHDU(header=h)])
+    op = Operations(FitsAdapter.from_hdulist(hdul), revision="3f9a1c2b7d10")
+    op.deprecate("summit_sci_is_integrating_long_name", reason="test")
+    image_before = [c.image for c in hdul[0].header.cards]
+    op.revision = "8c1d0e4f2a93aa"
+    assert op.drop_deprecated() == 1
+    assert all(len(str(t)) <= 72 for t in hdul[0].header["HISTORY"])
+    assert op.restore_dropped() == 1
+    assert [c.image for c in hdul[0].header.cards if c.keyword != "HISTORY"] == image_before
