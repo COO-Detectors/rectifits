@@ -145,8 +145,10 @@ def _report(results, dry_run: bool, verbose: bool) -> int:
             failed += 1
             print(f"FAIL {name}: {r.error}")
             continue
+        if r.copy is not None:
+            name = f"{name} (copy: {r.copy})"
         if not r.applied:
-            if verbose:
+            if verbose or r.copy is not None:
                 print(f"  ok {name} (at {_short(r.start)})")
             continue
         verb = "would move" if dry_run else "moved"
@@ -170,7 +172,12 @@ def _migrate(args, direction: str) -> int:
     if not files:
         print("No files matched", file=sys.stderr)
         return 1
-    results = runner.migrate(cfg, rf, files, args.target, direction, dry_run=args.dry_run, backup=args.backup)
+    copy_to = Path(args.copy_to) if args.copy_to else None
+    if copy_to is not None and args.backup:
+        print("--backup and --copy-to don't combine: with --copy-to the original is never changed", file=sys.stderr)
+        return 2
+    results = runner.migrate(cfg, rf, files, args.target, direction, dry_run=args.dry_run,
+                             backup=args.backup, copy_to=copy_to)
     return _report(results, args.dry_run, args.verbose)
 
 
@@ -276,6 +283,9 @@ def build_parser() -> argparse.ArgumentParser:
         s.add_argument("files", nargs="*", help="files (default: the configured globs)")
         s.add_argument("-n", "--dry-run", action="store_true", help="show changes without writing")
         s.add_argument("--backup", action="store_true", help="keep a .bak copy of each changed file")
+        s.add_argument("--copy-to", metavar="DIR",
+                       help=f"copy each file into DIR (same name) and {name} the copy; "
+                            "the original is left untouched (default: work in place)")
         s.add_argument("-v", "--verbose", action="store_true")
         s.set_defaults(fn=fn)
 

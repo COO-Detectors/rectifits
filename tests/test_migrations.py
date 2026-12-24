@@ -221,3 +221,67 @@ def test_failed_write_leaves_sidecar_alone(project, monkeypatch):
     manifest = project / "rectifits-manifest.json"
     assert not manifest.exists() or "a.fits" not in manifest.read_text()
     assert main(["current"]) == 0  # no stamp mismatch
+
+
+def _md5(p):
+    import hashlib
+    return hashlib.md5(p.read_bytes()).hexdigest()
+
+
+def test_copy_to_upgrades_a_copy_and_leaves_the_original(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    a = project / "data" / "a.fits"
+    before = _md5(a)
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out"]) == 0
+    copy = project / "out" / "a.fits"
+    assert _md5(a) == before                      # original untouched
+    assert hdr(copy)["RECTREV"] == "aaaa00000001" and hdr(copy)["DATE-OBS"] == "2024-03-05T12:30:00"
+    manifest = json.loads((project / "rectifits-manifest.json").read_text())
+    assert manifest == {"out/a.fits": "aaaa00000001"}  # the copy's entry; none for the original
+    # the copy carries on from its own stamp: downgrade it in place
+    assert main(["downgrade", "base", "out/a.fits"]) == 0
+    assert "RECTREV" not in hdr(copy) and "DATEOBS" in hdr(copy)
+
+
+def test_copy_to_starts_from_the_originals_revision(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    write_rev(project, "bbbb_exptime.yaml", REV2_YAML)
+    assert main(["upgrade", "aaaa00000001", "data/a.fits"]) == 0
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out"]) == 0
+    assert hdr(project / "out" / "a.fits")["RECTREV"] == "bbbb00000002"
+    assert hdr(project / "data" / "a.fits")["RECTREV"] == "aaaa00000001"
+    manifest = json.loads((project / "rectifits-manifest.json").read_text())
+    assert manifest == {"data/a.fits": "aaaa00000001", "out/a.fits": "bbbb00000002"}
+
+
+def test_copy_to_follows_symlinks_and_refuses_to_overwrite(project, capsys):
+    """A git-annex file is a read-only symlink; the copy is a plain, writable file."""
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    obj = project / "objects" / "MD5E-a.fits"
+    obj.parent.mkdir()
+    (project / "data" / "a.fits").rename(obj)
+    obj.chmod(0o444)
+    (project / "data" / "a.fits").symlink_to(obj)
+    before = _md5(obj)
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out"]) == 0
+    copy = project / "out" / "a.fits"
+    assert not copy.is_symlink() and hdr(copy)["RECTREV"] == "aaaa00000001"
+    assert _md5(obj) == before
+    # a second run doesn't overwrite the existing copy
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out"]) == 1
+    assert "already exists" in capsys.readouterr().out
+
+
+def test_copy_to_removes_the_copy_when_migration_fails(project):
+    write_rev(project, "r1.py", 'revision = "r1"\ndown_revision = None\n'
+              'def upgrade(op):\n    raise RuntimeError("bad revision")\n'
+              'def downgrade(op):\n    pass\n')
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out"]) == 1
+    assert not (project / "out" / "a.fits").exists()
+
+
+def test_copy_to_dry_run_copies_nothing(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out", "--dry-run"]) == 0
+    assert not (project / "out").exists()
+    assert main(["upgrade", "head", "data/a.fits", "--copy-to", "out", "--backup"]) == 2

@@ -17,7 +17,8 @@ rectifits init --stamp both          # writes rectifits.toml and migrations/vers
 rectifits revision -m "fix DATE-OBS format"            # Python revision
 rectifits revision -m "rename EXPTIM" --yaml           # declarative revision
 rectifits upgrade --dry-run          # show what would change in every file
-rectifits upgrade                    # apply
+rectifits upgrade                    # apply, in place
+rectifits upgrade --copy-to fixed/   # apply to copies in fixed/, leaving the originals alone
 rectifits current                    # how many files are at each revision
 rectifits downgrade -1               # undo the latest revision
 ```
@@ -175,6 +176,12 @@ Set `stamp` in `rectifits.toml`:
 - `--dry-run` prints a per-file diff and writes nothing.
 - FITS files are rewritten to a temporary file and renamed into place, so a failed
   migration never leaves a half-written file. `--backup` keeps a `.bak` copy.
+- `--copy-to DIR` (upgrade and downgrade) copies each file into `DIR` under the same
+  name and migrates only the copy. The copy starts from the original's revision and gets
+  its own stamp (and sidecar entry); the original and its entry are not touched. Symlinks
+  such as locked git-annex files are followed, so the copy is a plain writable file.
+  Existing files in `DIR` are never overwritten, and a copy whose migration fails is
+  removed. Without `--copy-to`, files are migrated in place.
 - `CHECKSUM`/`DATASUM` are refreshed on edited HDUs that had them.
 - Each file migrates as one unit: if any revision fails, the file is left untouched
   and the run continues with the next file.
