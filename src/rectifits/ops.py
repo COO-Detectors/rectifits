@@ -312,17 +312,20 @@ class Operations:
                 removed += 1
         return removed
 
-    def duplicate(self, key: str, before: str | None = None, unit: Unit | None = None) -> bool:
+    def duplicate(
+        self, key: str, before: str | None = None, unit: Unit | None = None, comment: str | None = None
+    ) -> bool:
         """Insert a copy of ``key``'s first card just before ``before`` (or at the end):
-        the inverse of :meth:`drop_duplicates` in a downgrade. FITS only."""
+        the inverse of :meth:`drop_duplicates` in a downgrade. The copy gets the first
+        card's comment unless ``comment`` is given. FITS only."""
         from astropy.io import fits
 
         u = self._u(unit)
         cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
         if not cards:
             return False
-        _, value, comment = cards[0]
-        card = fits.Card(cards[0][0], value, comment or "")
+        _, value, first_comment = cards[0]
+        card = fits.Card(cards[0][0], value, (first_comment if comment is None else comment) or "")
         pos = self.adapter.card_index(before, u) if before and self.adapter.has(before, u) else None
         self.adapter.insert_card(pos, card, u)
         self.changes.append(Change("insert_card", u, card.keyword, new=card.image, nth=pos if pos is not None else -1))
