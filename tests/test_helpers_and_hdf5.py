@@ -1,0 +1,76 @@
+import numpy as np
+import pytest
+
+from rectifits import helpers
+from rectifits.adapters import adapter_for
+from rectifits.helpers import _iso_date
+from rectifits.ops import Operations
+
+from conftest import make_bad_fits
+
+
+@pytest.mark.parametrize(
+    "raw,iso",
+    [
+        ("05/03/98", "1998-03-05"),
+        ("05/03/24", "2024-03-05"),
+        ("2024/03/05", "2024-03-05"),
+        ("2024-03-05 12:30:00.5", "2024-03-05T12:30:00.5"),
+        ("2024-03-05T12:30:00Z", "2024-03-05T12:30:00"),
+        ("2024-03-05T12:30:00", "2024-03-05T12:30:00"),
+    ],
+)
+def test_iso_date(raw, iso):
+    assert _iso_date(raw) == iso
+
+
+def test_helpers_on_fits(tmp_path):
+    p = make_bad_fits(tmp_path / "x.fits")
+    with adapter_for(p, writable=False) as a:
+        op = Operations(a)
+        assert helpers.to_number(op, "AIRMASS")
+        assert op.get("AIRMASS") == 1.25
+        assert helpers.normalize_unit(op, "BUNIT", unit="SCI") in (True, False)
+        assert helpers.rename_many(op, {"DATEOBS": "DATE-OBS", "MISSING": "X"}) == 1
+        assert [c.key for c in op.changes].count("DATE-OBS") == 1
+
+
+def test_revert_restores_header(tmp_path):
+    p = make_bad_fits(tmp_path / "x.fits")
+    with adapter_for(p, writable=False) as a:
+        before = {k: a.get(k, 0) for k in a.keys(0)}
+        op = Operations(a)
+        op.rename("DATEOBS", "DATE-OBS")
+        op.set("NEW", 3, "new key")
+        op.delete("OBSERVER")
+        op.revert(list(op.changes))
+        assert {k: a.get(k, 0) for k in a.keys(0)} == before
+
+
+def test_hdf5_adapter(tmp_path):
+    h5py = pytest.importorskip("h5py")
+    p = tmp_path / "x.h5"
+    with h5py.File(p, "w") as f:
+        f.attrs["telescop"] = "T1"
+        d = f.create_dataset("entry/data", data=np.arange(3))
+        d.attrs["units"] = "counts"
+
+    # Dry run: nothing written.
+    with adapter_for(p, writable=False) as a:
+        op = Operations(a)
+        op.rename("telescop", "TELESCOP")
+        op.set("units", "ct", unit="/entry/data")
+        assert op.get("TELESCOP") == "T1"
+    with h5py.File(p) as f:
+        assert "telescop" in f.attrs
+
+    with adapter_for(p, writable=True) as a:
+        op = Operations(a)
+        op.rename("telescop", "TELESCOP")
+        op.set("units", "ct", unit="/entry/data")
+        a.write_stamp("r1")
+        a.commit()
+    with h5py.File(p) as f:
+        assert f.attrs["TELESCOP"] == "T1" and "telescop" not in f.attrs
+        assert f["entry/data"].attrs["units"] == "ct"
+        assert f.attrs["rectifits_revision"] == "r1"

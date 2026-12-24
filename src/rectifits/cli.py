@@ -1,0 +1,307 @@
+"""Command-line interface: ``rectifits <command>``."""
+
+from __future__ import annotations
+
+import argparse
+import re
+import sys
+import uuid
+from collections import Counter
+from datetime import datetime, timezone
+from pathlib import Path
+
+from rectifits import runner
+from rectifits.adapters import adapter_for
+from rectifits.config import CONFIG_NAME, Config, load_config
+from rectifits.revision import RevisionError, RevisionGraph
+from rectifits.stamp import StampStore
+
+CONFIG_TEMPLATE = """\
+[rectifits]
+# Where revision scripts live.
+versions = "migrations/versions"
+# Files to migrate (globs, relative to this file). Can be overridden per command.
+files = ["data/**/*.fits"]
+# Where each file's revision is recorded: "file", "sidecar" or "both".
+stamp = "{stamp}"
+# FITS keyword / HDF5 attribute for the in-file stamp.
+stamp_key = "RECTREV"
+# Manifest used when stamp is "sidecar" or "both".
+sidecar = "rectifits-manifest.json"
+"""
+
+PY_TEMPLATE = '''\
+"""{message}
+
+Revision ID: {rev}
+Revises: {down_str}
+Created: {created}
+"""
+
+from rectifits import helpers  # noqa: F401
+
+revision = "{rev}"
+down_revision = {down!r}
+message = "{message}"
+
+
+def upgrade(op):
+    pass
+
+
+def downgrade(op):
+    pass
+'''
+
+YAML_TEMPLATE = """\
+revision: {rev}
+down_revision: {down_yaml}
+message: "{message}"
+# created: {created}
+
+upgrade:
+  # - rename: {{from: OLDKEY, to: NEWKEY}}
+  # - set: {{key: TIMESYS, value: UTC, comment: "time scale", if_missing: true}}
+  # - helper: {{name: normalize_date, key: DATE-OBS}}
+  []
+
+# Omit 'downgrade' to have rename/move-only revisions inverted automatically.
+# downgrade: []
+"""
+
+
+def _graph(cfg: Config) -> RevisionGraph:
+    if not cfg.versions.is_dir():
+        raise SystemExit(f"Versions directory {cfg.versions} not found; run 'rectifits init'")
+    return RevisionGraph.from_directory(cfg.versions)
+
+
+def _short(rev: str | None) -> str:
+    return rev[:12] if rev else "base"
+
+
+# -- commands ------------------------------------------------------------------
+def cmd_init(args) -> int:
+    root = Path(args.directory).resolve()
+    cfg_path = root / CONFIG_NAME
+    if cfg_path.exists():
+        print(f"{cfg_path} already exists", file=sys.stderr)
+        return 1
+    (root / "migrations" / "versions").mkdir(parents=True, exist_ok=True)
+    cfg_path.write_text(CONFIG_TEMPLATE.format(stamp=args.stamp))
+    print(f"Created {cfg_path} and migrations/versions/")
+    return 0
+
+
+def cmd_revision(args) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    rev = uuid.uuid4().hex[:12]
+    if args.head:
+        down = graph.resolve(args.head)
+    else:
+        heads = graph.heads
+        if len(heads) > 1:
+            print(f"Multiple heads {heads}; pass --head, or use 'rectifits merge'", file=sys.stderr)
+            return 1
+        down = heads[0] if heads else None
+    slug = re.sub(r"[^a-z0-9]+", "_", args.message.lower()).strip("_")[:40]
+    created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    msg = args.message.replace('"', "'")
+    if args.yaml:
+        path = cfg.versions / f"{rev}_{slug}.yaml"
+        path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=down or "null", message=msg, created=created))
+    else:
+        path = cfg.versions / f"{rev}_{slug}.py"
+        path.write_text(PY_TEMPLATE.format(rev=rev, down=down, down_str=down or "<base>", message=msg, created=created))
+    print(f"Created {path.relative_to(cfg.root)}")
+    return 0
+
+
+def cmd_merge(args) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    parents = tuple(graph.resolve(r) for r in (args.revisions or graph.heads))
+    if len(parents) < 2:
+        print("Need at least two revisions to merge", file=sys.stderr)
+        return 1
+    rev = uuid.uuid4().hex[:12]
+    created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    msg = (args.message or "merge " + ", ".join(p[:8] for p in parents)).replace('"', "'")
+    path = cfg.versions / f"{rev}_merge.py"
+    path.write_text(PY_TEMPLATE.format(rev=rev, down=parents, down_str=", ".join(parents), message=msg, created=created))
+    print(f"Created {path.relative_to(cfg.root)}")
+    return 0
+
+
+def _report(results, dry_run: bool, verbose: bool) -> int:
+    failed = 0
+    for r in results:
+        name = r.path.name
+        if r.error:
+            failed += 1
+            print(f"FAIL {name}: {r.error}")
+            continue
+        if not r.applied:
+            if verbose:
+                print(f"  ok {name} (at {_short(r.start)})")
+            continue
+        verb = "would move" if dry_run else "moved"
+        print(f"{'DRY ' if dry_run else ''}{name}: {verb} {_short(r.start)} -> {_short(r.end)} via {len(r.applied)} revision(s)")
+        if dry_run or verbose:
+            for ch in r.changes:
+                print(f"      {ch.describe()}")
+    moved = sum(1 for r in results if r.applied and not r.error)
+    print(f"\n{len(results)} file(s): {moved} {'to change' if dry_run else 'changed'}, {failed} failed")
+    return 1 if failed else 0
+
+
+def _migrate(args, direction: str) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    # `rectifits upgrade data/a.fits` means "upgrade this file to head".
+    if direction == "up" and args.target != "head" and Path(args.target).exists():
+        args.files = [args.target, *args.files]
+        args.target = "head"
+    files = cfg.resolve_files(args.files)
+    if not files:
+        print("No files matched", file=sys.stderr)
+        return 1
+    results = runner.migrate(cfg, graph, files, args.target, direction, dry_run=args.dry_run, backup=args.backup)
+    return _report(results, args.dry_run, args.verbose)
+
+
+def cmd_upgrade(args) -> int:
+    return _migrate(args, "up")
+
+
+def cmd_downgrade(args) -> int:
+    return _migrate(args, "down")
+
+
+def cmd_current(args) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    store = StampStore(cfg)
+    counts: Counter[str] = Counter()
+    for path in cfg.resolve_files(args.files):
+        try:
+            with adapter_for(path, writable=False, stamp_key=cfg.stamp_key) as a:
+                rev = store.read(path, a)
+            label = _short(rev) + ("" if rev is None or rev in graph.revs else " (unknown!)")
+        except Exception as e:
+            label = f"error: {type(e).__name__}: {e}"
+        counts[label] += 1
+        if args.verbose:
+            print(f"{label:<14} {path}")
+    heads = {_short(h) for h in graph.heads}
+    print("\nrevision        files")
+    for label, n in sorted(counts.items(), key=lambda kv: -kv[1]):
+        print(f"{label:<14} {n:>6}{'   (head)' if label in heads else ''}")
+    return 0
+
+
+def cmd_history(args) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    heads = set(graph.heads)
+    for rid in reversed(graph._order):
+        r = graph.revs[rid]
+        down = ", ".join(_short(d) for d in r.down) or "base"
+        tags = []
+        if rid in heads:
+            tags.append("head")
+        if r.is_merge:
+            tags.append("merge")
+        if r.downgrade is None:
+            tags.append("irreversible")
+        tag = f" ({', '.join(tags)})" if tags else ""
+        print(f"{down} -> {_short(rid)}{tag}  {r.message}  [{r.path.name}]")
+    return 0
+
+
+def cmd_heads(args) -> int:
+    cfg = load_config(args.config)
+    for h in _graph(cfg).heads:
+        print(h)
+    return 0
+
+
+def cmd_stamp(args) -> int:
+    cfg = load_config(args.config)
+    graph = _graph(cfg)
+    files = cfg.resolve_files(args.files)
+    results = runner.stamp(cfg, graph, files, args.target)
+    bad = 0
+    for r in results:
+        if r.error:
+            bad += 1
+            print(f"FAIL {r.path.name}: {r.error}")
+        else:
+            print(f"{r.path.name}: {_short(r.start)} -> {_short(r.end)}")
+    return 1 if bad else 0
+
+
+# -- parser -------------------------------------------------------------------
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="rectifits", description="Versioned migrations for FITS/HDF5 headers.")
+    p.add_argument("-c", "--config", help=f"path to {CONFIG_NAME} (default: search upwards)")
+    sub = p.add_subparsers(dest="command", required=True)
+
+    s = sub.add_parser("init", help="create rectifits.toml and a versions directory")
+    s.add_argument("directory", nargs="?", default=".")
+    s.add_argument("--stamp", choices=["file", "sidecar", "both"], default="file")
+    s.set_defaults(fn=cmd_init)
+
+    s = sub.add_parser("revision", help="create a new revision script")
+    s.add_argument("-m", "--message", required=True)
+    s.add_argument("--yaml", action="store_true", help="write a declarative YAML revision")
+    s.add_argument("--head", help="parent revision (default: the single current head)")
+    s.set_defaults(fn=cmd_revision)
+
+    s = sub.add_parser("merge", help="create a revision joining two or more heads")
+    s.add_argument("revisions", nargs="*")
+    s.add_argument("-m", "--message")
+    s.set_defaults(fn=cmd_merge)
+
+    for name, fn, default in (("upgrade", cmd_upgrade, "head"), ("downgrade", cmd_downgrade, None)):
+        s = sub.add_parser(name, help=f"{name} files to a revision")
+        if default:
+            s.add_argument("target", nargs="?", default=default, help="revision, 'head', or +N")
+        else:
+            s.add_argument("target", help="revision, 'base', or -N")
+        s.add_argument("files", nargs="*", help="files (default: the configured globs)")
+        s.add_argument("-n", "--dry-run", action="store_true", help="show changes without writing")
+        s.add_argument("--backup", action="store_true", help="keep a .bak copy of each changed file")
+        s.add_argument("-v", "--verbose", action="store_true")
+        s.set_defaults(fn=fn)
+
+    s = sub.add_parser("current", help="show how many files sit at each revision")
+    s.add_argument("files", nargs="*")
+    s.add_argument("-v", "--verbose", action="store_true", help="list every file")
+    s.set_defaults(fn=cmd_current)
+
+    s = sub.add_parser("history", help="list revisions, newest first")
+    s.set_defaults(fn=cmd_history)
+
+    s = sub.add_parser("heads", help="list head revisions")
+    s.set_defaults(fn=cmd_heads)
+
+    s = sub.add_parser("stamp", help="set files' revision without running migrations")
+    s.add_argument("target")
+    s.add_argument("files", nargs="*")
+    s.set_defaults(fn=cmd_stamp)
+    return p
+
+
+def main(argv: list[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        return args.fn(args)
+    except (RevisionError, FileNotFoundError, ValueError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

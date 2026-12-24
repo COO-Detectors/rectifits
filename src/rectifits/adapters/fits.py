@@ -1,0 +1,141 @@
+"""FITS backend, built on astropy.io.fits.
+
+Units are HDU indices (``0`` is the primary HDU) or EXTNAME strings.
+Keys longer than 8 characters are written as HIERARCH cards by astropy.
+"""
+
+from __future__ import annotations
+
+import os
+import warnings
+from pathlib import Path
+from typing import Any, Iterator
+
+from astropy.io import fits
+from astropy.io.fits.verify import VerifyWarning
+
+from rectifits.adapters.base import HeaderAdapter, Unit
+
+DEFAULT_STAMP_KEY = "RECTREV"
+STAMP_COMMENT = "rectifits header revision"
+
+# Structural keywords a migration must never touch: changing them corrupts the file.
+PROTECTED = {
+    "SIMPLE", "XTENSION", "BITPIX", "NAXIS", "EXTEND", "PCOUNT", "GCOUNT",
+    "TFIELDS", "GROUPS", "END",
+}
+
+
+def _is_protected(key: str) -> bool:
+    k = key.upper()
+    if k in PROTECTED:
+        return True
+    # NAXISn, TFORMn, TBCOLn define data layout.
+    for prefix in ("NAXIS", "TFORM", "TBCOL"):
+        if k.startswith(prefix) and k[len(prefix):].isdigit():
+            return True
+    return False
+
+
+class FitsAdapter(HeaderAdapter):
+    default_unit: Unit = 0
+
+    def __init__(self, path: Path, writable: bool, stamp_key: str | None = None):
+        super().__init__(path, writable)
+        self.stamp_key = stamp_key or DEFAULT_STAMP_KEY
+        # Always open read-only. Edits happen in memory; commit() writes a new file
+        # next to the original and atomically renames it into place, so a failed
+        # migration never leaves a half-edited file behind.
+        # TODO: in-place fast path when header padding allows (large files).
+        self._hdul = fits.open(self.path, mode="readonly", memmap=True)
+        self._touched: set[int] = set()
+
+    # -- helpers -----------------------------------------------------------
+    def _index(self, unit: Unit) -> int:
+        if isinstance(unit, int):
+            if not 0 <= unit < len(self._hdul):
+                raise KeyError(f"{self.path.name}: no HDU {unit}")
+            return unit
+        return self._hdul.index_of(unit)
+
+    def header(self, unit: Unit = 0) -> fits.Header:
+        """Direct access to an astropy Header, for edge cases the op API lacks."""
+        return self._hdul[self._index(unit)].header
+
+    @property
+    def hdul(self) -> fits.HDUList:
+        return self._hdul
+
+    # -- HeaderAdapter -----------------------------------------------------
+    def units(self) -> list[Unit]:
+        return list(range(len(self._hdul)))
+
+    def has(self, key: str, unit: Unit) -> bool:
+        return key in self.header(unit)
+
+    def get(self, key: str, unit: Unit, default: Any = None) -> Any:
+        return self.header(unit).get(key, default)
+
+    def get_comment(self, key: str, unit: Unit) -> str | None:
+        h = self.header(unit)
+        return h.comments[key] if key in h else None
+
+    def set(self, key: str, value: Any, unit: Unit, comment: str | None = None) -> None:
+        if _is_protected(key):
+            raise PermissionError(f"Refusing to modify structural keyword {key!r}")
+        idx = self._index(unit)
+        with warnings.catch_warnings():
+            # astropy warns when it switches a long key to HIERARCH; that is expected.
+            warnings.simplefilter("ignore", VerifyWarning)
+            if comment is None:
+                self._hdul[idx].header[key] = value
+            else:
+                self._hdul[idx].header[key] = (value, comment)
+        self._touched.add(idx)
+
+    def delete(self, key: str, unit: Unit) -> None:
+        if _is_protected(key):
+            raise PermissionError(f"Refusing to delete structural keyword {key!r}")
+        idx = self._index(unit)
+        del self._hdul[idx].header[key]
+        self._touched.add(idx)
+
+    def keys(self, unit: Unit) -> Iterator[str]:
+        return iter(k for k in self.header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))
+
+    def add_history(self, text: str, unit: Unit = 0) -> None:
+        idx = self._index(unit)
+        self._hdul[idx].header.add_history(text)
+        self._touched.add(idx)
+
+    def read_stamp(self) -> str | None:
+        value = self._hdul[0].header.get(self.stamp_key)
+        return str(value) if value not in (None, "") else None
+
+    def write_stamp(self, revision: str | None) -> None:
+        h = self._hdul[0].header
+        if revision is None:
+            h.remove(self.stamp_key, ignore_missing=True)
+        else:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", VerifyWarning)
+                h[self.stamp_key] = (revision, STAMP_COMMENT)
+        self._touched.add(0)
+
+    def commit(self) -> None:
+        if not self.writable:
+            raise RuntimeError("commit() on a read-only adapter")
+        # Refresh CHECKSUM/DATASUM where they existed, so edited files still verify.
+        for idx in self._touched:
+            h = self._hdul[idx].header
+            if "CHECKSUM" in h or "DATASUM" in h:
+                self._hdul[idx].add_checksum()
+        tmp = self.path.with_name(f".{self.path.name}.rectifits-tmp")
+        try:
+            self._hdul.writeto(tmp, output_verify="silentfix", overwrite=True)
+            os.replace(tmp, self.path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+    def close(self) -> None:
+        self._hdul.close()

@@ -1,0 +1,29 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "rectifits"
+version = "0.1.0.dev0"
+description = "Versioned, reversible migrations for FITS (and HDF5) header metadata, in the spirit of Alembic."
+readme = "README.md"
+requires-python = ">=3.11"
+license = "BSD-3-Clause"
+dependencies = [
+    "astropy>=6.0",
+    "numpy>=1.24",
+    "pyyaml>=6.0",
+]
+
+[project.optional-dependencies]
+hdf5 = ["h5py>=3.9"]
+dev = ["pytest>=8", "h5py>=3.9"]
+
+[project.scripts]
+rectifits = "rectifits.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/rectifits"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

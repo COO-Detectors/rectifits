@@ -1,0 +1,168 @@
+import json
+
+import numpy as np
+import pytest
+from astropy.io import fits
+
+from rectifits.cli import main
+from rectifits.config import load_config
+from rectifits.revision import RevisionError, RevisionGraph
+
+from conftest import write_rev
+
+REV1 = '''
+from rectifits import helpers
+revision = "aaaa00000001"
+down_revision = None
+message = "fix dates"
+
+def upgrade(op):
+    op.rename("DATEOBS", "DATE-OBS")
+    helpers.normalize_date(op, "DATE-OBS")
+    helpers.to_number(op, "AIRMASS")
+    helpers.strip_strings(op, keys=["OBSERVER"])
+
+def downgrade(op):
+    op.set("AIRMASS", "1.25")
+    op.set("OBSERVER", "  someone  ")
+    op.set("DATE-OBS", "2024/03/05 12:30:00")
+    op.rename("DATE-OBS", "DATEOBS")
+'''
+
+REV2_YAML = '''
+revision: bbbb00000002
+down_revision: aaaa00000001
+message: rename EXPTIM
+upgrade:
+  - rename: {from: EXPTIM, to: EXPTIME, unit: SCI}
+  - move: {key: BUNIT, from: SCI, to: 0}
+'''
+
+
+def hdr(path, unit=0):
+    with fits.open(path) as h:
+        return h[unit].header.copy()
+
+
+def test_upgrade_downgrade_roundtrip(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    write_rev(project, "bbbb_exptime.yaml", REV2_YAML)
+    a = project / "data" / "a.fits"
+    original_data = fits.getdata(a, 1).copy()
+
+    assert main(["upgrade"]) == 0
+    h0, h1 = hdr(a), hdr(a, "SCI")
+    assert h0["DATE-OBS"] == "2024-03-05T12:30:00"
+    assert "DATEOBS" not in h0
+    assert h0["AIRMASS"] == 1.25
+    assert h0["OBSERVER"] == "someone"
+    assert h0["RECTREV"] == "bbbb00000002"
+    assert h1["EXPTIME"] == 30.0 and h1.comments["EXPTIME"] == "exposure time [s]"
+    assert h0["BUNIT"] == "counts" and "BUNIT" not in h1
+    np.testing.assert_array_equal(fits.getdata(a, 1), original_data)
+
+    manifest = json.loads((project / "rectifits-manifest.json").read_text())
+    assert manifest["data/a.fits"] == "bbbb00000002"
+
+    # Running again is a no-op.
+    assert main(["upgrade"]) == 0
+    assert hdr(a)["RECTREV"] == "bbbb00000002"
+
+    assert main(["downgrade", "base"]) == 0
+    h0, h1 = hdr(a), hdr(a, "SCI")
+    assert h0["DATEOBS"] == "2024/03/05 12:30:00"
+    assert "RECTREV" not in h0
+    assert "EXPTIM" in h1 and "BUNIT" in h1
+    assert "data/a.fits" not in json.loads((project / "rectifits-manifest.json").read_text())
+
+
+def test_dry_run_writes_nothing(project, capsys):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    a = project / "data" / "a.fits"
+    before = a.read_bytes()
+    assert main(["upgrade", "--dry-run"]) == 0
+    assert a.read_bytes() == before
+    out = capsys.readouterr().out
+    assert "DATE-OBS" in out and "would move" in out
+
+
+def test_checksums_refreshed(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    assert main(["upgrade"]) == 0
+    with fits.open(project / "data" / "b.fits", checksum=True) as h:
+        # astropy warns (and leaves _checksum_valid False) on a mismatch
+        assert all(getattr(x, "_checksum_valid", True) for x in h)
+        assert "CHECKSUM" in h[0].header
+
+
+def test_failed_revision_leaves_file_untouched(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    write_rev(project, "cccc_boom.py", '''
+revision = "cccc00000003"
+down_revision = "aaaa00000001"
+def upgrade(op):
+    op.set("NEWKEY", 1)
+    raise RuntimeError("boom")
+''')
+    a = project / "data" / "a.fits"
+    before = a.read_bytes()
+    assert main(["upgrade"]) == 1
+    assert a.read_bytes() == before
+
+
+def test_protected_keywords(project):
+    write_rev(project, "aaaa_bad.py", '''
+revision = "aaaa00000001"
+down_revision = None
+def upgrade(op):
+    op.set("NAXIS1", 99, unit=1)
+''')
+    assert main(["upgrade"]) == 1
+    assert hdr(project / "data" / "a.fits", 1)["NAXIS1"] == 4
+
+
+def test_stamp_mismatch_detected(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    assert main(["upgrade"]) == 0
+    # Tamper with the in-file stamp only.
+    with fits.open(project / "data" / "a.fits", mode="update") as h:
+        del h[0].header["RECTREV"]
+    assert main(["upgrade", "data/a.fits"]) == 1
+
+
+def test_mixed_revisions_upgrade_independently(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    assert main(["upgrade", "data/a.fits"]) == 0
+    write_rev(project, "bbbb_exptime.yaml", REV2_YAML)
+    assert main(["upgrade"]) == 0
+    for f in ("a.fits", "b.fits"):
+        h0 = hdr(project / "data" / f)
+        assert h0["RECTREV"] == "bbbb00000002"
+        assert h0["DATE-OBS"] == "2024-03-05T12:30:00"
+
+
+def test_branch_and_merge(project):
+    v = project / "migrations" / "versions"
+    write_rev(project, "r1.py", 'revision="r1"\ndown_revision=None\ndef upgrade(op): op.set("A", 1)\n')
+    write_rev(project, "r2.py", 'revision="r2"\ndown_revision="r1"\ndef upgrade(op): op.set("B", 2)\n')
+    write_rev(project, "r3.py", 'revision="r3"\ndown_revision="r1"\ndef upgrade(op): op.set("C", 3)\n')
+    g = RevisionGraph.from_directory(v)
+    assert sorted(g.heads) == ["r2", "r3"]
+    with pytest.raises(RevisionError):
+        g.resolve("head")
+    assert main(["merge"]) == 0
+    g = RevisionGraph.from_directory(v)
+    (head,) = g.heads
+    assert [r.id for r in g.upgrade_path(None, head)][:1] == ["r1"]
+    assert main(["upgrade"]) == 0
+    h0 = hdr(project / "data" / "a.fits")
+    assert (h0["A"], h0["B"], h0["C"]) == (1, 2, 3)
+
+
+def test_cli_revision_creates_scripts(project):
+    assert main(["revision", "-m", "first"]) == 0
+    assert main(["revision", "-m", "second", "--yaml"]) == 0
+    cfg = load_config()
+    g = RevisionGraph.from_directory(cfg.versions)
+    assert len(g.revs) == 2 and len(g.heads) == 1
+    assert main(["upgrade", "--dry-run"]) == 0

@@ -1,0 +1,87 @@
+"""Format-neutral interface every file backend implements.
+
+A *unit* is the thing that owns a header: an HDU in FITS (addressed by index
+or EXTNAME), a group or dataset in HDF5 (addressed by path).
+"""
+
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from pathlib import Path
+from typing import Any, Iterator
+
+Unit = int | str
+
+_MISSING = object()
+
+
+class HeaderAdapter(ABC):
+    """Open a file, read and edit its header keys, and write it back (or not)."""
+
+    #: Unit used when an op does not name one.
+    default_unit: Unit = 0
+
+    def __init__(self, path: Path, writable: bool):
+        self.path = Path(path)
+        self.writable = writable
+
+    # -- keys -------------------------------------------------------------
+    @abstractmethod
+    def units(self) -> list[Unit]:
+        """Every addressable header unit in the file."""
+
+    @abstractmethod
+    def has(self, key: str, unit: Unit) -> bool: ...
+
+    @abstractmethod
+    def get(self, key: str, unit: Unit, default: Any = None) -> Any: ...
+
+    @abstractmethod
+    def get_comment(self, key: str, unit: Unit) -> str | None: ...
+
+    @abstractmethod
+    def set(self, key: str, value: Any, unit: Unit, comment: str | None = None) -> None: ...
+
+    @abstractmethod
+    def delete(self, key: str, unit: Unit) -> None: ...
+
+    @abstractmethod
+    def keys(self, unit: Unit) -> Iterator[str]: ...
+
+    # -- revision stamp ----------------------------------------------------
+    @abstractmethod
+    def read_stamp(self) -> str | None: ...
+
+    @abstractmethod
+    def write_stamp(self, revision: str | None) -> None:
+        """Write the revision stamp; ``None`` removes it."""
+
+    # -- lifecycle ---------------------------------------------------------
+    @abstractmethod
+    def commit(self) -> None:
+        """Flush changes to disk. Only called when ``writable`` is true."""
+
+    @abstractmethod
+    def close(self) -> None: ...
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *exc):
+        self.close()
+        return False
+
+
+def adapter_for(path: Path, writable: bool, stamp_key: str | None = None) -> HeaderAdapter:
+    """Pick a backend by file extension."""
+    path = Path(path)
+    suffixes = "".join(path.suffixes).lower()
+    if any(suffixes.endswith(s) for s in (".fits", ".fit", ".fts", ".fits.gz", ".fz")):
+        from rectifits.adapters.fits import FitsAdapter
+
+        return FitsAdapter(path, writable, stamp_key=stamp_key)
+    if any(suffixes.endswith(s) for s in (".h5", ".hdf5", ".hdf", ".he5", ".nxs")):
+        from rectifits.adapters.hdf5 import Hdf5Adapter
+
+        return Hdf5Adapter(path, writable, stamp_key=stamp_key)
+    raise ValueError(f"No adapter for file type: {path.name}")
