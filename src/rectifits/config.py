@@ -18,6 +18,16 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 CONFIG_NAME = "rectifits.toml"
+
+
+def canonical(p: Path) -> Path:
+    """Absolute path with its directories resolved but the final component kept.
+
+    Files may be symlinks (git-annex): resolving them would replace the file's name
+    with the annex object's, and writes would go behind git-annex's back.
+    """
+    p = Path(p).absolute()
+    return p.parent.resolve() / p.name
 STAMP_MODES = ("file", "sidecar", "both")
 
 
@@ -43,11 +53,11 @@ class Config:
     def resolve_files(self, explicit: list[str] | None = None) -> list[Path]:
         """Files named on the command line, else the configured globs."""
         if explicit:
-            return [Path(p).resolve() for p in explicit]
+            return [canonical(p) for p in explicit]
         out: list[Path] = []
         for pattern in self.files:
             out.extend(sorted(self.root.glob(pattern)))
-        return [p.resolve() for p in dict.fromkeys(out) if p.is_file()]
+        return [canonical(p) for p in dict.fromkeys(out) if p.is_file()]
 
 
 def find_config(start: Path | None = None) -> Path:

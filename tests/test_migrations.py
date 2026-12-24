@@ -166,3 +166,23 @@ def test_cli_revision_creates_scripts(project):
     g = RevisionGraph.from_directory(cfg.versions)
     assert len(g.revs) == 2 and len(g.heads) == 1
     assert main(["upgrade", "--dry-run"]) == 0
+
+
+def test_symlinked_files_keep_their_name_and_are_not_written(project, capsys):
+    """git-annex keeps content behind symlinks: report the link's name, never write through it."""
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    store = project / "store"
+    store.mkdir()
+    target = store / "MD5E-s123--abc.fits"
+    (project / "data" / "a.fits").rename(target)
+    (project / "data" / "a.fits").symlink_to(target)
+    before = target.read_bytes()
+
+    assert main(["upgrade", "--dry-run", "data/a.fits"]) == 0
+    out = capsys.readouterr().out
+    assert "a.fits" in out and "MD5E" not in out
+
+    assert main(["upgrade", "data/a.fits"]) == 1
+    assert "symlink" in capsys.readouterr().out
+    assert target.read_bytes() == before
+    assert (project / "data" / "a.fits").is_symlink()

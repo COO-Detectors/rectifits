@@ -7,7 +7,7 @@ import os
 from pathlib import Path
 
 from rectifits.adapters.base import HeaderAdapter
-from rectifits.config import Config
+from rectifits.config import Config, canonical
 
 
 class StampMismatch(Exception):
@@ -24,9 +24,9 @@ class Sidecar:
 
     def _key(self, file: Path) -> str:
         try:
-            return str(Path(file).resolve().relative_to(self.root))
+            return str(canonical(file).relative_to(self.root))
         except ValueError:
-            return str(Path(file).resolve())
+            return str(canonical(file))
 
     def get(self, file: Path) -> str | None:
         return self.data.get(self._key(file))

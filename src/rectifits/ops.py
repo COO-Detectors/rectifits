@@ -37,6 +37,8 @@ class Change:
             return f"- {where}{self.key} = {fmt(self.old)}"
         if self.old is _ABSENT:
             return f"+ {where}{self.key} = {fmt(self.new)}"
+        if _same(self.old, self.new):
+            return f"~ {where}{self.key} comment: {self.old_comment or ''!r} -> {self.comment or ''!r}"
         return f"~ {where}{self.key}: {fmt(self.old)} -> {fmt(self.new)}"
 
 

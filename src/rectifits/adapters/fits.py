@@ -164,6 +164,11 @@ class FitsAdapter(HeaderAdapter):
     def commit(self) -> None:
         if not self.writable:
             raise RuntimeError("commit() on a read-only adapter")
+        if self.path.is_symlink():
+            raise PermissionError(
+                f"{self.path.name} is a symlink (a locked git-annex file?); refusing to write "
+                "through it. Unlock it first (e.g. 'git annex unlock'), or use --dry-run / the library."
+            )
         # Refresh CHECKSUM/DATASUM where they existed, so edited files still verify.
         for idx in self._touched:
             h = self._hdul[idx].header
