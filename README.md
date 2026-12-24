@@ -120,6 +120,7 @@ upgrade:
 | `op.move(key, src, dst)` | move between HDUs / groups |
 | `op.transform(key, fn, unit=)` | replace value with `fn(value)` |
 | `op.history(text)` | add a FITS HISTORY card |
+| `op.commentary(kind=)` / `op.add_commentary(text, kind=)` / `op.delete_commentary(match, kind=)` | read, add or remove COMMENT/HISTORY cards (exact text, regex or predicate) |
 | `op.adapter.header(unit)` | raw astropy `Header`, for anything else |
 
 `unit` is an HDU index or EXTNAME for FITS, an object path for HDF5. Structural
@@ -127,7 +128,7 @@ keywords (`NAXISn`, `BITPIX`, `TFORMn`, ...) are protected.
 
 ### Helpers
 
-`normalize_date`, `to_number`, `strip_strings`, `rename_many`, `normalize_unit`,
+`normalize_date`, `to_number`, `to_bool`, `strip_strings`, `rename_many`, `normalize_unit`,
 `fits_verify_fix`. See `src/rectifits/helpers.py`.
 
 ## Where revisions are recorded

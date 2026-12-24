@@ -18,6 +18,7 @@ from rectifits.ops import Operations
 __all__ = [
     "normalize_date",
     "to_number",
+    "to_bool",
     "strip_strings",
     "rename_many",
     "normalize_unit",
@@ -68,6 +69,28 @@ def to_number(op: Operations, key: str, unit: Unit | None = None) -> bool:
             return float(s.replace("D", "E").replace("d", "e"))  # Fortran exponents
         except ValueError:
             return v
+
+    return op.transform(key, conv, unit=unit)
+
+
+_TRUE = {"true", "t", "yes", "y", "1"}
+_FALSE = {"false", "f", "no", "n", "0"}
+
+
+def to_bool(op: Operations, key: str, unit: Unit | None = None) -> bool:
+    """Turn a boolean stored as a string (``'True'``, ``'F'``, ``'yes'``…) into a real bool.
+
+    Anything else is left alone.
+    """
+
+    def conv(v: Any) -> Any:
+        if isinstance(v, str):
+            s = v.strip().lower()
+            if s in _TRUE:
+                return True
+            if s in _FALSE:
+                return False
+        return v
 
     return op.transform(key, conv, unit=unit)
 

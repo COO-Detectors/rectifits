@@ -48,6 +48,18 @@ class HeaderAdapter(ABC):
     @abstractmethod
     def keys(self, unit: Unit) -> Iterator[str]: ...
 
+    # -- commentary cards (FITS COMMENT/HISTORY) ----------------------------
+    def commentary(self, kind: str, unit: Unit) -> list[str]:
+        """Texts of every ``kind`` card (``COMMENT`` or ``HISTORY``) in ``unit``."""
+        return []
+
+    def add_commentary(self, kind: str, text: str, unit: Unit) -> None:
+        raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
+
+    def delete_commentary(self, kind: str, text: str, unit: Unit) -> bool:
+        """Remove the last ``kind`` card whose text equals ``text``; return whether one was found."""
+        raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
+
     # -- revision stamp ----------------------------------------------------
     @abstractmethod
     def read_stamp(self) -> str | None: ...

@@ -117,10 +117,35 @@ class FitsAdapter(HeaderAdapter):
     def keys(self, unit: Unit) -> Iterator[str]:
         return iter(k for k in self.header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))
 
-    def add_history(self, text: str, unit: Unit = 0) -> None:
+    def commentary(self, kind: str, unit: Unit) -> list[str]:
+        return [str(c.value) for c in self.header(unit).cards if c.keyword == kind.upper()]
+
+    def add_commentary(self, kind: str, text: str, unit: Unit) -> None:
+        kind = kind.upper()
         idx = self._index(unit)
-        self._hdul[idx].header.add_history(text)
+        h = self._hdul[idx].header
+        if kind == "HISTORY":
+            h.add_history(text)
+        elif kind == "COMMENT":
+            h.add_comment(text)
+        else:
+            raise ValueError(f"not a commentary keyword: {kind}")
         self._touched.add(idx)
+
+    def delete_commentary(self, kind: str, text: str, unit: Unit) -> bool:
+        kind = kind.upper()
+        idx = self._index(unit)
+        h = self._hdul[idx].header
+        for i in range(len(h.cards) - 1, -1, -1):
+            c = h.cards[i]
+            if c.keyword == kind and str(c.value) == text:
+                del h[i]
+                self._touched.add(idx)
+                return True
+        return False
+
+    def add_history(self, text: str, unit: Unit = 0) -> None:
+        self.add_commentary("HISTORY", text, unit)
 
     def read_stamp(self) -> str | None:
         value = self._hdul[0].header.get(self.stamp_key)

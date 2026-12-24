@@ -74,3 +74,29 @@ def test_hdf5_adapter(tmp_path):
         assert f.attrs["TELESCOP"] == "T1" and "telescop" not in f.attrs
         assert f["entry/data"].attrs["units"] == "ct"
         assert f.attrs["rectifits_revision"] == "r1"
+
+
+def test_to_bool_and_commentary_ops(tmp_path):
+    import re
+
+    p = make_bad_fits(tmp_path / "x.fits")
+    with adapter_for(p, writable=False) as a:
+        h = a.header(0)
+        h["DARK"] = "False"
+        h["FLAG"] = "maybe"
+        h.add_comment("MARK BEGIN")
+        h.add_comment("keep me")
+        h.add_comment("MARK END")
+        snapshot = [(c.keyword, c.value) for c in h.cards]
+
+        op = Operations(a)
+        assert helpers.to_bool(op, "DARK") and op.get("DARK") is False
+        assert not helpers.to_bool(op, "FLAG")
+        assert op.delete_commentary(re.compile(r"^MARK (BEGIN|END)$")) == 2
+        assert op.commentary() == ["keep me"]
+        op.history("fixed by test")
+        assert op.commentary("HISTORY") == ["fixed by test"]
+        assert [c.describe() for c in op.changes][-1] == "+ HISTORY fixed by test"
+
+        op.revert(list(op.changes))
+        assert sorted(map(str, ((c.keyword, c.value) for c in h.cards))) == sorted(map(str, snapshot))

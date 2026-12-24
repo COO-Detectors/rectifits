@@ -16,7 +16,7 @@ _ABSENT = object()
 
 @dataclass
 class Change:
-    action: str  # "set" | "delete"
+    action: str  # "set" | "delete" | "add_commentary" | "delete_commentary"
     unit: Unit
     key: str
     old: Any = _ABSENT
@@ -29,6 +29,10 @@ class Change:
             return "<absent>" if v is _ABSENT else repr(v)
 
         where = f"[{self.unit}] " if self.unit not in (0, "/") else ""
+        if self.action == "add_commentary":
+            return f"+ {where}{self.key} {self.new}"
+        if self.action == "delete_commentary":
+            return f"- {where}{self.key} {self.old}"
         if self.action == "delete":
             return f"- {where}{self.key} = {fmt(self.old)}"
         if self.old is _ABSENT:
@@ -132,9 +136,44 @@ class Operations:
 
     def history(self, text: str, unit: Unit | None = None) -> None:
         """Append a FITS HISTORY card (ignored by backends without one)."""
-        add = getattr(self.adapter, "add_history", None)
-        if add:
-            add(text, self._u(unit))
+        self.add_commentary(text, "HISTORY", unit, _quiet=True)
+
+    def commentary(self, kind: str = "COMMENT", unit: Unit | None = None) -> list[str]:
+        """Texts of the ``COMMENT`` (or ``HISTORY``) cards in ``unit``."""
+        return self.adapter.commentary(kind, self._u(unit))
+
+    def add_commentary(self, text: str, kind: str = "COMMENT", unit: Unit | None = None, _quiet: bool = False) -> None:
+        """Append a ``COMMENT`` (or ``HISTORY``) card."""
+        u = self._u(unit)
+        try:
+            self.adapter.add_commentary(kind, text, u)
+        except NotImplementedError:
+            if _quiet:
+                return
+            raise
+        self.changes.append(Change("add_commentary", u, kind.upper(), new=text))
+
+    def delete_commentary(self, match, kind: str = "COMMENT", unit: Unit | None = None) -> int:
+        """Remove ``COMMENT`` (or ``HISTORY``) cards whose text matches.
+
+        ``match`` is an exact string (surrounding whitespace ignored), a compiled
+        regex (``re.search``), or a predicate ``f(text) -> bool``. Returns how many
+        cards were removed. Undoing re-adds them at the end of the header.
+        """
+        if isinstance(match, str):
+            want = match.strip()
+            test = lambda t: t.strip() == want  # noqa: E731
+        elif hasattr(match, "search"):
+            test = lambda t: bool(match.search(t))  # noqa: E731
+        else:
+            test = match
+        u = self._u(unit)
+        n = 0
+        for text in reversed(self.adapter.commentary(kind, u)):
+            if test(text) and self.adapter.delete_commentary(kind, text, u):
+                self.changes.append(Change("delete_commentary", u, kind.upper(), old=text))
+                n += 1
+        return n
 
     # -- inversion ---------------------------------------------------------
     def revert(self, changes: list[Change]) -> None:
@@ -144,6 +183,12 @@ class Operations:
         Edits made directly through ``op.adapter`` are not recorded and cannot be undone.
         """
         for ch in reversed(changes):
+            if ch.action == "add_commentary":
+                self.adapter.delete_commentary(ch.key, ch.new, ch.unit)
+                continue
+            if ch.action == "delete_commentary":
+                self.adapter.add_commentary(ch.key, ch.old, ch.unit)
+                continue
             if ch.old is _ABSENT:
                 self.delete(ch.key, unit=ch.unit)
             else:
