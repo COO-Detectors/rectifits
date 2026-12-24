@@ -23,12 +23,20 @@ class Change:
     new: Any = _ABSENT
     comment: str | None = None  # comment written with the new value
     old_comment: str | None = None
+    # renames: ``key`` -> ``new_key``; ``nth`` is the occurrence among cards named
+    # ``key`` before, ``new_nth`` among cards named ``new_key`` after.
+    new_key: str | None = None
+    nth: int = 0
+    new_nth: int = 0
 
     def describe(self) -> str:
         def fmt(v):
             return "<absent>" if v is _ABSENT else repr(v)
 
         where = f"[{self.unit}] " if self.unit not in (0, "/") else ""
+        if self.action == "rename":
+            which = f" (occurrence {self.nth})" if self.nth not in (0,) else ""
+            return f"> {where}{self.key}{which} -> {self.new_key}"
         if self.action == "add_commentary":
             return f"+ {where}{self.key} {self.new}"
         if self.action == "delete_commentary":
@@ -72,6 +80,10 @@ class Operations:
     def keys(self, unit: Unit | None = None) -> list[str]:
         return list(self.adapter.keys(self._u(unit)))
 
+    def get_all(self, key: str, unit: Unit | None = None) -> list[Any]:
+        """Values of every card called ``key``, in header order (FITS allows duplicates)."""
+        return self.adapter.get_all(key, self._u(unit))
+
     # -- writing -----------------------------------------------------------
     def set(self, key: str, value: Any, comment: str | None = None, unit: Unit | None = None) -> None:
         """Set ``key`` to ``value``; creates it if missing. Keeps the old comment by default."""
@@ -103,17 +115,34 @@ class Operations:
         self.adapter.delete(key, u)
         self.changes.append(Change("delete", u, key, old, _ABSENT, None, comment))
 
-    def rename(self, old: str, new: str, unit: Unit | None = None, overwrite: bool = False) -> bool:
-        """Rename a key, keeping its value and comment. No-op if ``old`` is absent."""
+    def rename(
+        self,
+        old: str,
+        new: str,
+        unit: Unit | None = None,
+        overwrite: bool = False,
+        nth: int = 0,
+        duplicate_ok: bool = False,
+    ) -> bool:
+        """Rename a key, keeping its value, comment and (in FITS) its position.
+
+        No-op if ``old`` is absent. ``nth`` picks one of several cards with the same
+        name (``-1`` = the last). Renaming to a different case of the same name is
+        allowed. If ``new`` already exists: error, or replace it (``overwrite``), or
+        keep both (``duplicate_ok``; FITS only).
+        """
         u = self._u(unit)
-        if not self.adapter.has(old, u):
+        values = self.adapter.get_all(old, u)
+        if not values:
             return False
-        if self.adapter.has(new, u) and not overwrite:
-            raise KeyError(f"Cannot rename {old} -> {new}: {new} already exists in unit {u}")
-        value = self.adapter.get(old, u)
-        comment = self.adapter.get_comment(old, u)
-        self.set(new, value, comment, unit=u)
-        self.delete(old, unit=u)
+        same_name = _bare(old).upper() == _bare(new).upper()
+        if not same_name and self.adapter.has(new, u) and not duplicate_ok:
+            if not overwrite:
+                raise KeyError(f"Cannot rename {old} -> {new}: {new} already exists in unit {u}")
+            self.delete(new, unit=u)
+        new_nth = self.adapter.rename_key(old, new, u, nth)
+        nth_pos = nth if nth >= 0 else len(values) + nth
+        self.changes.append(Change("rename", u, old, values[nth], values[nth], new_key=new, nth=nth_pos, new_nth=new_nth))
         return True
 
     def move(self, key: str, src: Unit, dst: Unit, overwrite: bool = False) -> bool:
@@ -185,6 +214,9 @@ class Operations:
         Edits made directly through ``op.adapter`` are not recorded and cannot be undone.
         """
         for ch in reversed(changes):
+            if ch.action == "rename":
+                self.adapter.rename_key(ch.new_key, ch.key, ch.unit, ch.new_nth)
+                continue
             if ch.action == "add_commentary":
                 self.adapter.delete_commentary(ch.key, ch.new, ch.unit)
                 continue
@@ -195,6 +227,11 @@ class Operations:
                 self.delete(ch.key, unit=ch.unit)
             else:
                 self.set(ch.key, ch.old, ch.old_comment or "", unit=ch.unit)
+
+
+def _bare(key: str) -> str:
+    k = key.strip()
+    return k[9:].strip() if k.upper().startswith("HIERARCH ") else k
 
 
 def _same(a: Any, b: Any) -> bool:

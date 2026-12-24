@@ -7,10 +7,12 @@ Keys longer than 8 characters are written as HIERARCH cards by astropy.
 from __future__ import annotations
 
 import os
+import re
 import warnings
 from pathlib import Path
 from typing import Any, Iterator
 
+from astropy import log
 from astropy.io import fits
 from astropy.io.fits.verify import VerifyWarning
 
@@ -24,6 +26,22 @@ PROTECTED = {
     "SIMPLE", "XTENSION", "BITPIX", "NAXIS", "EXTEND", "PCOUNT", "GCOUNT",
     "TFIELDS", "GROUPS", "END",
 }
+
+
+def _bare(key: str) -> str:
+    """Key without a leading 'HIERARCH ' (astropy's Card.keyword form)."""
+    k = key.strip()
+    return k[9:].strip() if k.upper().startswith("HIERARCH ") else k
+
+
+_STANDARD = re.compile(r"[A-Z0-9_-]{1,8}")
+
+
+def _card_name(key: str) -> str:
+    """Name to build a Card with: standard keywords as-is, anything else as HIERARCH
+    (so lower case and spaces are kept rather than silently upper-cased)."""
+    k = _bare(key)
+    return k if _STANDARD.fullmatch(k) else f"HIERARCH {k}"
 
 
 def _is_protected(key: str) -> bool:
@@ -113,6 +131,34 @@ class FitsAdapter(HeaderAdapter):
         idx = self._index(unit)
         del self._hdul[idx].header[key]
         self._touched.add(idx)
+
+    def _occurrences(self, key: str, unit: Unit) -> list[int]:
+        want = _bare(key).upper()
+        return [i for i, c in enumerate(self.header(unit).cards) if c.keyword.upper() == want]
+
+    def get_all(self, key: str, unit: Unit) -> list[Any]:
+        h = self.header(unit)
+        return [h.cards[i].value for i in self._occurrences(key, unit)]
+
+    def rename_key(self, old: str, new: str, unit: Unit, nth: int = 0) -> int:
+        for k in (old, new):
+            if _is_protected(_bare(k)):
+                raise PermissionError(f"Refusing to rename structural keyword {k!r}")
+        idx = self._index(unit)
+        h = self._hdul[idx].header
+        occ = self._occurrences(old, unit)
+        try:
+            i = occ[nth]
+        except IndexError:
+            raise KeyError(f"{old!r} has {len(occ)} occurrence(s); no occurrence {nth}") from None
+        card = h.cards[i]
+        del h[i]
+        # astropy logs (not warns) when a keyword is duplicated; duplicates are deliberate here.
+        with warnings.catch_warnings(), log.log_to_list():
+            warnings.simplefilter("ignore", VerifyWarning)
+            h.insert(i, fits.Card(_card_name(new), card.value, card.comment))
+        self._touched.add(idx)
+        return self._occurrences(new, unit).index(i)
 
     def keys(self, unit: Unit) -> Iterator[str]:
         return iter(k for k in self.header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))

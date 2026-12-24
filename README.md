@@ -116,7 +116,8 @@ upgrade:
 | `op.set(key, value, comment=, unit=)` | create or update (keeps existing comment) |
 | `op.set_if_missing(key, value, comment=, unit=)` | add only when absent |
 | `op.delete(key, unit=)` | remove |
-| `op.rename(old, new, unit=)` | rename, keeping value and comment |
+| `op.rename(old, new, unit=, nth=, duplicate_ok=)` | rename, keeping value, comment and position; `nth` picks one of duplicate cards (-1 = last); case-only renames allowed |
+| `op.get_all(key, unit=)` | values of every card with that name (FITS duplicates) |
 | `op.move(key, src, dst)` | move between HDUs / groups |
 | `op.transform(key, fn, unit=)` | replace value with `fn(value)` |
 | `op.history(text)` | add a FITS HISTORY card |

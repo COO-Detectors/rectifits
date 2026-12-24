@@ -48,6 +48,21 @@ class HeaderAdapter(ABC):
     @abstractmethod
     def keys(self, unit: Unit) -> Iterator[str]: ...
 
+    def get_all(self, key: str, unit: Unit) -> list[Any]:
+        """Values of every occurrence of ``key`` (formats with unique keys return 0 or 1)."""
+        return [self.get(key, unit)] if self.has(key, unit) else []
+
+    def rename_key(self, old: str, new: str, unit: Unit, nth: int = 0) -> int:
+        """Rename occurrence ``nth`` of ``old`` to ``new``, keeping value and comment, and the
+        position where the format has one. Returns the renamed key's occurrence index among
+        keys called ``new``. This fallback (no duplicates, no positions) suits HDF5."""
+        if nth not in (0, -1):
+            raise KeyError(f"{type(self).__name__} has no duplicate keys")
+        value, comment = self.get(old, unit), self.get_comment(old, unit)
+        self.delete(old, unit)
+        self.set(new, value, unit, comment)
+        return 0
+
     # -- commentary cards (FITS COMMENT/HISTORY) ----------------------------
     def commentary(self, kind: str, unit: Unit) -> list[str]:
         """Texts of every ``kind`` card (``COMMENT`` or ``HISTORY``) in ``unit``."""

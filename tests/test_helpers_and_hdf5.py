@@ -32,7 +32,7 @@ def test_helpers_on_fits(tmp_path):
         assert op.get("AIRMASS") == 1.25
         assert helpers.normalize_unit(op, "BUNIT", unit="SCI") in (True, False)
         assert helpers.rename_many(op, {"DATEOBS": "DATE-OBS", "MISSING": "X"}) == 1
-        assert [c.key for c in op.changes].count("DATE-OBS") == 1
+        assert [c.new_key for c in op.changes if c.action == "rename"] == ["DATE-OBS"]
 
 
 def test_revert_restores_header(tmp_path):
@@ -100,3 +100,36 @@ def test_to_bool_and_commentary_ops(tmp_path):
 
         op.revert(list(op.changes))
         assert sorted(map(str, ((c.keyword, c.value) for c in h.cards))) == sorted(map(str, snapshot))
+
+
+def test_rename_keeps_position_case_and_duplicates(tmp_path):
+    p = make_bad_fits(tmp_path / "x.fits")
+    with adapter_for(p, writable=False) as a:
+        h = a.header(0)
+        h["ILLUM"] = ("True", "image metadata")
+        h.append(("backbias_volts", "0.0"))
+        h.append(("ILLUM", 1))
+        h.append(("SCISTART", 0))
+        before = [(c.keyword, c.value, c.comment) for c in h.cards]
+        op = Operations(a)
+
+        assert op.get_all("ILLUM") == ["True", 1]
+        assert op.rename("ILLUM", "ARC illum", nth=-1)
+        assert op.rename("SCISTART", "ARC SciStart")
+        assert op.rename("backbias_volts", "BACKBIAS_VOLTS")      # case change only
+        assert op.rename("DATEOBS", "DATE-OBS")
+        kw = [c.keyword for c in h.cards]
+        # positions kept, case kept, the first ILLUM untouched
+        assert kw.index("ARC illum") == [k for k, _, _ in before].index("ILLUM", kw.index("ILLUM") + 1)
+        assert "ARC SciStart" in kw and "BACKBIAS_VOLTS" in kw and "backbias_volts" not in kw
+        assert h.cards[kw.index("ILLUM")].value == "True"
+        assert "HIERARCH ARC illum = 1" in h.cards[kw.index("ARC illum")].image
+        assert [c.describe() for c in op.changes][0] == "> ILLUM (occurrence 1) -> ARC illum"
+
+        op.revert(list(op.changes))
+        assert [(c.keyword, c.value, c.comment) for c in h.cards] == before   # exact, including order
+
+        # renaming onto an existing name needs overwrite or duplicate_ok
+        with pytest.raises(KeyError):
+            op.rename("SCISTART", "OBSERVER")
+        assert not op.rename("NOPE", "X")
