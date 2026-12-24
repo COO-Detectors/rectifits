@@ -308,7 +308,14 @@ def build_parser() -> argparse.ArgumentParser:
 
 
 def main(argv: list[str] | None = None) -> int:
-    args = build_parser().parse_args(argv)
+    parser = build_parser()
+    args, extra = parser.parse_known_args(argv)
+    # Before Python 3.12, argparse stops filling `files` at the first option, so
+    # "upgrade head --copy-to out a.fits" left "a.fits" over. Take such leftovers as files.
+    if extra:
+        if not hasattr(args, "files") or any(e.startswith("-") for e in extra):
+            parser.error(f"unrecognized arguments: {' '.join(extra)}")
+        args.files = list(args.files) + extra
     try:
         return args.fn(args)
     except (RevisionError, FileNotFoundError, ValueError, LookupError) as e:
