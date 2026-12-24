@@ -186,6 +186,14 @@ Set `stamp` in `rectifits.toml`:
 - Each file migrates as one unit: if any revision fails, the file is left untouched
   and the run continues with the next file.
 
+## Versions
+
+The package version comes from git tags (hatch-vcs, which runs setuptools_scm): tag a
+release `vX.Y.Z` and that commit builds as `X.Y.Z`; later commits are
+`X.Y.(Z+1).devN+g<hash>`, and before the first tag `0.1.devN+g<hash>`. An editable
+install computes it when installed, so reinstall (`uv sync`, or any `uv run`) to see a
+new commit or tag. Push tags with `git push --tags`.
+
 ## Development
 
 ```bash

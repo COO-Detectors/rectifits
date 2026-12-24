@@ -1,10 +1,10 @@
 [build-system]
-requires = ["hatchling"]
+requires = ["hatchling", "hatch-vcs"]
 build-backend = "hatchling.build"
 
 [project]
 name = "rectifits"
-version = "0.1.0.dev0"
+dynamic = ["version"]
 description = "Versioned, reversible migrations for FITS (and HDF5) header metadata, in the spirit of Alembic."
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,6 +21,15 @@ dev = ["pytest>=8", "h5py>=3.9"]
 
 [project.scripts]
 rectifits = "rectifits.cli:main"
+
+# Version from git tags (hatch-vcs runs setuptools_scm): a tag v1.2.3 gives 1.2.3,
+# later commits 1.2.4.devN+g<hash>; untagged history gives 0.1.devN+g<hash>.
+[tool.hatch.version]
+source = "vcs"
+
+# Re-read the version when commits or tags change (uv caches editable installs).
+[tool.uv]
+cache-keys = [{ file = "pyproject.toml" }, { git = { commit = true, tags = true } }]
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/rectifits"]
