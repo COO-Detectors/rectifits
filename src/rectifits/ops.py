@@ -214,14 +214,15 @@ class Operations:
         self.set(key, value, comment, unit)
         return True
 
-    def delete(self, key: str, unit: Unit | None = None, missing_ok: bool = True) -> None:
-        """Remove ``key``. A legacy key is kept and marked deprecated instead."""
+    def delete(self, key: str, unit: Unit | None = None, missing_ok: bool = True, force: bool = False) -> None:
+        """Remove ``key``. A legacy key is kept and marked deprecated instead, unless
+        ``force`` (for a downgrade removing a legacy-named card its upgrade created)."""
         u = self._u(unit)
         if not self.adapter.has(key, u):
             if missing_ok:
                 return
             raise KeyError(f"{key} not in unit {u}")
-        if self.is_legacy(key):
+        if self.is_legacy(key) and not force:
             self.deprecate(key, reason="obsolete", unit=u)
             return
         self._delete(key, u)

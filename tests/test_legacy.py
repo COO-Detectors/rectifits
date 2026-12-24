@@ -185,3 +185,16 @@ def test_set_comment_keeps_deprecation_marker():
     n = len(op.changes)
     op.revert(op.changes)
     assert h.comments["T_DET_1"] == "" and h.comments["SEQNUM"] == "" and "FIX SEQNUM" not in h and n
+
+
+def test_force_delete_of_legacy_key():
+    from rectifits.adapters.fits import FitsAdapter
+
+    hdul = fits.HDUList([fits.PrimaryHDU()])
+    op = Operations(FitsAdapter.from_hdulist(hdul), revision="r1", legacy=frozenset(["IMAGE_TYPE"]))
+    op.set("IMAGE_TYPE", "FLAT", "created")  # absent legacy key: plain create
+    assert hdul[0].header["IMAGE_TYPE"] == "FLAT"
+    op.delete("IMAGE_TYPE")
+    assert "IMAGE_TYPE" in hdul[0].header  # only marked
+    op.delete("IMAGE_TYPE", force=True)
+    assert "IMAGE_TYPE" not in hdul[0].header
