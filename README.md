@@ -7,7 +7,8 @@ When a pipeline writes bad or outdated headers, write a *revision* that fixes th
 then bring every file to the latest revision. Each file records which revision it
 is at, so the same command works on a mix of old and new files, and can be undone.
 
-> Status: early development. FITS is the primary target; HDF5 support is minimal (CLI only).
+> Status: early development. FITS is the primary target; HDF5 attributes are supported
+> in both the CLI and the library (`pip install rectifits[hdf5]`).
 
 ## Quick start
 
@@ -164,6 +165,27 @@ def downgrade(op):
 
 `normalize_date`, `to_number`, `to_bool`, `strip_strings`, `rename_many`, `normalize_unit`,
 `fits_verify_fix`. See `src/rectifits/helpers.py`.
+
+## HDF5
+
+The same revisions and `op` calls work on HDF5 files: `unit` is an object path (`"/"`,
+`"/frames"`), keys are attribute names, and names may contain `/` (`"Camera/gain"`).
+
+- Values come back as plain Python (`int`, `float`, `bool`, `str`; string arrays as
+  lists, other arrays as numpy). Overwriting an attribute with a value of the same kind
+  keeps its stored type (fixed-length string, `int16`, ...), also through renames, so
+  a downgrade gives back the original file's attributes.
+- Attributes have no comments, so comments (deprecation markers included) are kept in
+  one JSON attribute per object, `rectifits_comments`, and archived HISTORY/COMMENT
+  texts (from `drop_deprecated`) in `rectifits_commentary`. Both exist only while they
+  hold something and are hidden from `op.keys`.
+- Files on disk are changed by copy-edit-rename: the file is copied next to itself,
+  the copy's attributes edited and fsynced, then renamed over the original. A failed
+  write leaves the original alone. Symlinks (locked git-annex files) are refused.
+- Library mode: h5py can't edit a read-only file, so the fixes go into an in-memory
+  copy (memory use is the file's size). `rf.open("run.h5")` returns it;
+  `rf.upgrade(f).file` gives it for a file you opened yourself. A file opened `"r+"`
+  is only edited (on disk) with `allow_update=True`.
 
 ## Where revisions are recorded
 

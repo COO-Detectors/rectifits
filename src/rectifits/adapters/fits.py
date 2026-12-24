@@ -215,6 +215,10 @@ class FitsAdapter(HeaderAdapter):
                 h.insert(position, c)
         self._touched.add(idx)
 
+    def parse_card(self, text: str) -> tuple[Any, str, str]:
+        card = fits.Card.fromstring(text.ljust(80 * max(1, -(-len(text) // 80))))
+        return card, card.keyword, card.comment or ""
+
     def card_index(self, key: str, unit: Unit, nth: int = 0) -> int:
         return self._nth_index(key, unit, nth)
 

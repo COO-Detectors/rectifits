@@ -1,4 +1,4 @@
-"""Python API: fix the headers of FITS data you already have open, in memory.
+"""Python API: fix the headers of FITS or HDF5 data you already have open, in memory.
 
     import rectifits
     rf = rectifits.load("dtu")                 # an installed revision package
@@ -11,6 +11,13 @@
 Nothing here writes to disk. CHECKSUM/DATASUM are left as they were, so they
 no longer match the edited headers; ``hdul.writeto(..., checksum=True)``
 recomputes them if you save a copy.
+
+HDF5: h5py cannot edit a file opened read-only, so the fixes go into an in-memory
+copy of the file (memory use is the file's size)::
+
+    f = rf.open("run.h5")                      # in-memory h5py.File, attributes fixed
+    with h5py.File(path) as f0:
+        f = rf.upgrade(f0).file                # same, from a file you already opened
 
 Revision packages
 -----------------
@@ -37,6 +44,7 @@ from __future__ import annotations
 import importlib
 import importlib.metadata
 import types
+import weakref
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -59,7 +67,41 @@ class UnsafeModeError(RuntimeError):
 
 @dataclass
 class Result(core.ApplyResult):
-    hdul: fits.HDUList | None = None
+    hdul: fits.HDUList | None = None  # FITS: the HDUList that was edited
+    file: Any = None  # the edited object: the HDUList, or for HDF5 the h5py.File
+
+
+def is_hdf5(obj: Any) -> bool:
+    return type(obj).__module__.split(".")[0] == "h5py"
+
+
+_IN_MEMORY: "weakref.WeakSet" = weakref.WeakSet()  # h5py.Files rectifits made in memory
+
+
+def memory_file(data: bytes):
+    """A writable h5py.File held in memory, from a file's bytes (never saved)."""
+    import io
+
+    import h5py
+
+    f = h5py.File(io.BytesIO(data), "r+")
+    _IN_MEMORY.add(f)
+    return f
+
+
+def memory_copy(f):
+    """An in-memory, writable h5py.File with the same contents as ``f`` (never saved)."""
+    if f.mode == "r+":
+        f.flush()
+    return memory_file(f.id.get_file_image())
+
+
+def _adapter(obj, stamp_key):
+    if is_hdf5(obj):
+        from rectifits.adapters.hdf5 import Hdf5Adapter
+
+        return Hdf5Adapter.from_file(obj, stamp_key)
+    return FitsAdapter.from_hdulist(obj, stamp_key)
 
 
 class Rectifier:
@@ -83,6 +125,8 @@ class Rectifier:
         self.detect_start = detect_start
         self.load_context = load_context
         self.name = name
+        #: The Result of the last :meth:`open` of an HDF5 file.
+        self.last_result: Result | None = None
 
     def __repr__(self) -> str:
         return f"<Rectifier {self.name or ''} {len(self.graph.revs)} revisions, heads={self.graph.heads}>"
@@ -94,8 +138,7 @@ class Rectifier:
     # -- in-memory ---------------------------------------------------------
     def current(self, hdul: fits.HDUList) -> str | None:
         """The revision ``hdul`` is at: its stamp, else ``detect_start``, else base."""
-        adapter = FitsAdapter.from_hdulist(hdul, self.stamp_key)
-        return self._start(adapter)
+        return self._start(_adapter(hdul, self.stamp_key))
 
     def upgrade(
         self,
@@ -116,6 +159,10 @@ class Rectifier:
                  ``load_context(filename)``.
         allow_update: permit an HDUList opened with mode='update' or 'append'.
                       astropy writes such lists back to disk on close.
+
+        HDF5: pass an h5py.File. One opened read-only is never edited: the fixes go
+        into an in-memory copy, returned as ``Result.file`` (as with ``copy=True``).
+        One opened 'r+' is edited on disk only with ``allow_update=True``.
         """
         return self._run(hdul, target, "up", start, copy, context, allow_update)
 
@@ -127,8 +174,20 @@ class Rectifier:
     def open(self, path, target: str = "head", *, context: Any = _UNSET, **fits_kwargs) -> fits.HDUList:
         """``fits.open(path)`` read-only, with headers brought to ``target``.
 
+        For an HDF5 file: an in-memory h5py.File holding the file's contents with its
+        attributes brought to ``target`` (``fits_kwargs`` are ignored); the original is
+        never written. Its ``Result`` is ``rf.last_result``.
+
         The returned HDUList has a ``rectifits`` attribute holding the ``Result``.
         """
+        if _hdf5_path(path):
+            f = memory_file(Path(path).read_bytes())
+            try:
+                self.last_result = self.upgrade(f, target, context=context)
+            except BaseException:
+                f.close()
+                raise
+            return f
         if fits_kwargs.get("mode", "readonly") != "readonly":
             raise UnsafeModeError("Rectifier.open only opens files read-only")
         fits_kwargs["mode"] = "readonly"
@@ -157,6 +216,8 @@ class Rectifier:
     def _run(self, hdul, target, direction, start, copy, context, allow_update, **extra) -> Result:
         if extra:
             raise TypeError(f"unexpected arguments: {sorted(extra)}")
+        if is_hdf5(hdul):
+            return self._run_hdf5(hdul, target, direction, start, copy, context, allow_update)
         mode = _file_mode(hdul)
         if mode in ("update", "append") and not allow_update and not copy:
             raise UnsafeModeError(
@@ -168,7 +229,28 @@ class Rectifier:
         current = self._start(adapter) if start is _UNSET else start
         r = core.apply(adapter, self.graph, current, target, direction,
                        context=self._context(adapter.path, context), legacy=self.legacy_keys)
-        return Result(r.start, r.end, r.applied, r.changes, hdul=work)
+        return Result(r.start, r.end, r.applied, r.changes, hdul=work, file=work)
+
+    def _run_hdf5(self, f, target, direction, start, copy, context, allow_update) -> Result:
+        if f.mode == "r+" and f not in _IN_MEMORY and not allow_update and not copy:
+            raise UnsafeModeError(
+                "h5py.File is open for writing: these fixes would go to the file on disk. "
+                "Open it read-only (fixes go to an in-memory copy), pass copy=True, or allow_update=True."
+            )
+        work = memory_copy(f) if (copy or f.mode == "r") else f
+        adapter = _adapter(work, self.stamp_key)
+        # The copy lives in memory; name the original for load_context.
+        path = Path(f.filename) if isinstance(f.filename, str) and Path(f.filename).exists() else None
+        try:
+            current = self._start(adapter) if start is _UNSET else start
+            r = core.apply(adapter, self.graph, current, target, direction,
+                           context=self._context(path, context), legacy=self.legacy_keys)
+            adapter.commit()
+        except BaseException:
+            if work is not f:
+                work.close()
+            raise
+        return Result(r.start, r.end, r.applied, r.changes, file=work)
 
 
 def shallow_copy(hdul: fits.HDUList) -> fits.HDUList:
@@ -188,6 +270,10 @@ def shallow_copy(hdul: fits.HDUList) -> fits.HDUList:
             new = type(hdu)(data=hdu.data, header=header)
         out.append(new)
     return fits.HDUList(out)
+
+
+def _hdf5_path(path) -> bool:
+    return any(str(path).lower().endswith(s) for s in (".h5", ".hdf5", ".hdf", ".he5", ".nxs"))
 
 
 def _file_mode(hdul: fits.HDUList) -> str | None:

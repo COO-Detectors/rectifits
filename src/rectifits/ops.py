@@ -436,8 +436,6 @@ class Operations:
         needs ``op.restore_dropped()``. ``revisions`` names the dropping revisions
         explicitly; ``all_revisions=True`` restores everything archived.
         """
-        from astropy.io import fits
-
         u = self._u(unit)
         if revisions is None and not all_revisions:
             revisions = [self.revision] if self.revision else None
@@ -457,15 +455,15 @@ class Operations:
         # re-inserting in reverse numbering order makes every recorded index valid again
         for g in sorted(groups, key=lambda g: g[1], reverse=True):
             image = "".join(groups[g][i] for i in sorted(groups[g]))
-            card = fits.Card.fromstring(image.ljust(80 * max(1, -(-len(image) // 80))))
-            m = DEPRECATED_RE.match(card.comment or "")
+            card, keyword, comment = self.adapter.parse_card(image)
+            m = DEPRECATED_RE.match(comment)
             note = (m["note"] or "") if m else ""
             replacement = note[4:].strip() if note.startswith("use ") else None
             pos = positions.get(g)
             if pos is None and replacement and self.adapter.has(replacement, u):
                 pos = self.adapter.card_index(replacement, u)
             self.adapter.insert_card(pos, card, u)
-            self.changes.append(Change("insert_card", u, card.keyword, new=image, nth=pos if pos is not None else -1))
+            self.changes.append(Change("insert_card", u, keyword, new=image, nth=pos if pos is not None else -1))
             for text in lines[g]:
                 self.delete_commentary(text, "HISTORY", u)
         return len(groups)

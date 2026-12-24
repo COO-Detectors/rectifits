@@ -76,16 +76,27 @@ class HeaderAdapter(ABC):
         """Add ``key`` right after occurrence ``nth`` of ``anchor`` (fallback: anywhere)."""
         self.set(key, value, unit, comment)
 
-    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, Any]:
-        """Remove one card; return ``(position, card)`` so :meth:`insert_card` can undo it."""
-        old = (key, self.get(key, unit), self.get_comment(key, unit))
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str]:
+        """Remove one card; return ``(position, text)`` so :meth:`insert_card` can undo it.
+        ``text`` is the card serialised as a string (FITS: its card image; otherwise
+        JSON ``[key, value, comment]``), which is also what HISTORY archives hold."""
+        text = card_to_json(key, self.get(key, unit), self.get_comment(key, unit))
         self.delete(key, unit)
-        return None, old
+        return None, text
+
+    def parse_card(self, text: str) -> tuple[Any, str, str]:
+        """``(card, key, comment)`` from a :meth:`delete_card` text; ``card`` goes to :meth:`insert_card`."""
+        key, _, comment = card_from_json(text)
+        return text, key, comment or ""
 
     def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
-        """Re-insert a card returned by :meth:`delete_card` (or parsed from its image)."""
-        key, value, comment = card
+        """Re-insert a card returned by :meth:`delete_card` (or parsed from its text)."""
+        key, value, comment = card_from_json(card) if isinstance(card, str) else card
         self.set(key, value, unit, comment)
+
+    def card_index(self, key: str, unit: Unit, nth: int = 0) -> int | None:
+        """Position of a card, for formats where order means something (else None)."""
+        return None
 
     # -- commentary cards (FITS COMMENT/HISTORY) ----------------------------
     def commentary(self, kind: str, unit: Unit) -> list[str]:
@@ -136,3 +147,26 @@ def adapter_for(path: Path, writable: bool, stamp_key: str | None = None) -> Hea
 
         return Hdf5Adapter(path, writable, stamp_key=stamp_key)
     raise ValueError(f"No adapter for file type: {path.name}")
+
+
+def card_to_json(key: str, value: Any, comment: str | None) -> str:
+    import json
+
+    import numpy as np
+
+    if isinstance(value, np.ndarray):
+        value = {"__ndarray__": value.tolist(), "dtype": value.dtype.str}
+    elif isinstance(value, np.generic):
+        value = value.item()
+    return json.dumps([key, value, comment or ""])
+
+
+def card_from_json(text: str) -> tuple[str, Any, str]:
+    import json
+
+    import numpy as np
+
+    key, value, comment = json.loads(text)
+    if isinstance(value, dict) and "__ndarray__" in value:
+        value = np.array(value["__ndarray__"], dtype=value["dtype"])
+    return key, value, comment
