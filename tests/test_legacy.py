@@ -165,3 +165,23 @@ def test_undeprecate_restores_comment():
     assert hdul[0].header.comments["DETSEC"] == "DEPRECATED[r9]: use DATASEC | old meaning"
     assert op.undeprecate("DETSEC") and hdul[0].header.comments["DETSEC"] == "old meaning"
     assert not op.undeprecate("DETSEC")
+
+
+def test_set_comment_keeps_deprecation_marker():
+    from rectifits.adapters.fits import FitsAdapter
+
+    hdul = fits.HDUList([fits.PrimaryHDU()])
+    h = hdul[0].header
+    h["T_DET_1"] = -113.0
+    h["SEQNUM"] = "15"
+    op = Operations(FitsAdapter.from_hdulist(hdul), revision="r1", legacy=frozenset(["SEQNUM"]))
+    op.set("SEQNUM", 15)
+    assert op.set_comment("T_DET_1", "[deg C] detector temperature")
+    assert h.comments["T_DET_1"] == "[deg C] detector temperature"
+    assert op.set_comment("SEQNUM", "image number in the sequence")
+    assert h.comments["SEQNUM"] == "DEPRECATED[r1]: use FIX SEQNUM | image number in the sequence"
+    assert op.deprecated()[0].original_comment == "image number in the sequence"
+    assert not op.set_comment("NOPE", "x")
+    n = len(op.changes)
+    op.revert(op.changes)
+    assert h.comments["T_DET_1"] == "" and h.comments["SEQNUM"] == "" and "FIX SEQNUM" not in h and n

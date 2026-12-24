@@ -187,6 +187,26 @@ class Operations:
             return
         self._set(key, value, comment, u)
 
+    def get_comment(self, key: str, unit: Unit | None = None, nth: int = 0) -> str | None:
+        """A card's comment (None if the key is absent). For a deprecated card this is
+        the full marker; :meth:`deprecated` gives the original comment."""
+        u = self._u(unit)
+        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        return cards[nth][2] if len(cards) > nth else None
+
+    def set_comment(self, key: str, comment: str, unit: Unit | None = None, nth: int = 0) -> bool:
+        """Set a card's comment. On a deprecated card the marker is kept and ``comment``
+        becomes the original comment stored after its ``|``. Returns False if absent."""
+        u = self._u(unit)
+        if self.get_comment(key, u, nth) is None and not self.adapter.has(key, u):
+            return False
+        dep = self._deprecation(key, u, nth)
+        if dep is not None:
+            marker = f"DEPRECATED[{dep.revision}]: {dep.note}".rstrip(": ").rstrip()
+            comment = f"{marker} | {comment}" if comment else marker
+        self._set_comment(key, comment, u, nth)
+        return True
+
     def set_if_missing(self, key: str, value: Any, comment: str | None = None, unit: Unit | None = None) -> bool:
         """Add ``key`` only if absent. Returns whether it was added."""
         if self.has(key, unit):
