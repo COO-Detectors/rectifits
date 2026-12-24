@@ -118,6 +118,8 @@ upgrade:
 | `op.set_if_missing(key, value, comment=, unit=)` | add only when absent |
 | `op.delete(key, unit=)` | remove |
 | `op.rename(old, new, unit=, nth=, duplicate_ok=)` | rename, keeping value, comment and position; `nth` picks one of duplicate cards (-1 = last); case-only renames allowed |
+| `op.drop_duplicates(key, unit=)` | remove later cards repeating `key` with the same value (FITS); returns how many |
+| `op.duplicate(key, before=, unit=)` | insert a copy of `key`'s card before `before`: the downgrade of `drop_duplicates` |
 | `op.comment_is(key, text, unit=)` | whether a card's comment is `text`, allowing for FITS cutting long comments; use in downgrades to recognise cards a revision wrote |
 | `op.get_comment(key, unit=)` / `op.set_comment(key, text, unit=)` | read or set a card's comment (on a deprecated card, sets the stored original after the marker) |
 | `op.get_all(key, unit=)` | values of every card with that name (FITS duplicates) |

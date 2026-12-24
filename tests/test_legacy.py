@@ -235,3 +235,27 @@ def downgrade(op):
         after = [(c.keyword, c.value, c.comment) for c in hdul[0].header.cards
                  if c.keyword not in ("RECTREV", "SIMPLE", "BITPIX", "NAXIS", "EXTEND")]
     assert after == original, after
+
+
+def test_drop_duplicates_and_duplicate_round_trip():
+    """A repeated identical card is removed, and op.duplicate puts it back where it was."""
+    from astropy.io import fits
+
+    from rectifits.adapters.fits import FitsAdapter
+    from rectifits.ops import Operations
+
+    h = fits.Header()
+    h["EXTNAME"] = "Segment00"
+    h["DATASEC"] = "[11:522,1:2002]"
+    h.append(("EXTNAME", "Segment00"))
+    h["CHANNEL"] = 1
+    h.append(("OTHER", 1))
+    h.append(("OTHER", 2))  # differing repeat: kept
+    hdul = fits.HDUList([fits.PrimaryHDU(), fits.ImageHDU(header=h)])
+    before = [c.image for c in hdul[1].header.cards]
+    op = Operations(FitsAdapter.from_hdulist(hdul))
+    assert op.drop_duplicates("EXTNAME", unit=1) == 1
+    assert op.drop_duplicates("OTHER", unit=1) == 0
+    assert [c.keyword for c in hdul[1].header.cards].count("EXTNAME") == 1
+    assert op.duplicate("EXTNAME", before="CHANNEL", unit=1)
+    assert [c.image for c in hdul[1].header.cards] == before

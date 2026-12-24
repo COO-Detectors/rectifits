@@ -298,6 +298,36 @@ class Operations:
         self.changes.append(Change("rename", u, old, values[nth], values[nth], new_key=new, nth=nth_pos, new_nth=new_nth))
         return True
 
+    def drop_duplicates(self, key: str, unit: Unit | None = None) -> int:
+        """Remove every later card called ``key`` whose value equals the first one's
+        (FITS headers can repeat a keyword; readers only see the first). Repeats with a
+        different value are left alone. Returns how many cards were removed."""
+        u = self._u(unit)
+        values = self.adapter.get_all(key, u)
+        removed = 0
+        for nth in range(len(values) - 1, 0, -1):  # back to front: earlier indices stay valid
+            if _same(values[nth], values[0]):
+                pos, image = self.adapter.delete_card(key, u, nth)
+                self.changes.append(Change("delete_card", u, key, old=image, nth=pos if pos is not None else -1))
+                removed += 1
+        return removed
+
+    def duplicate(self, key: str, before: str | None = None, unit: Unit | None = None) -> bool:
+        """Insert a copy of ``key``'s first card just before ``before`` (or at the end):
+        the inverse of :meth:`drop_duplicates` in a downgrade. FITS only."""
+        from astropy.io import fits
+
+        u = self._u(unit)
+        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        if not cards:
+            return False
+        _, value, comment = cards[0]
+        card = fits.Card(cards[0][0], value, comment or "")
+        pos = self.adapter.card_index(before, u) if before and self.adapter.has(before, u) else None
+        self.adapter.insert_card(pos, card, u)
+        self.changes.append(Change("insert_card", u, card.keyword, new=card.image, nth=pos if pos is not None else -1))
+        return True
+
     def move(self, key: str, src: Unit, dst: Unit, overwrite: bool = False) -> bool:
         """Move a key between HDUs / groups."""
         if not self.adapter.has(key, src):
