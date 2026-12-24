@@ -124,6 +124,7 @@ upgrade:
 | `op.commentary(kind=)` / `op.add_commentary(text, kind=)` / `op.delete_commentary(match, kind=)` | read, add or remove COMMENT/HISTORY cards (exact text, regex or predicate) |
 | `op.adapter.header(unit)` | raw astropy `Header`, for anything else |
 | `op.deprecate(key, replacement=, reason=)` | mark a card `DEPRECATED[<rev>]: use <replacement> \| <old comment>` without removing it |
+| `op.undeprecate(key, unit=)` | remove the marker and restore the old comment (for downgrades) |
 | `op.deprecated(unit=)` | every marked card (key, revision, replacement, value) |
 | `op.drop_deprecated(revisions=)` | remove marked cards, archiving each verbatim in `RFDROP` HISTORY lines |
 | `op.restore_dropped()` | put back what this revision dropped, at the old positions (for its downgrade) |

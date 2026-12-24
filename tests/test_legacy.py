@@ -153,3 +153,15 @@ def test_long_revision_ids_and_hierarch_cards_roundtrip(tmp_path):
     assert all(len(str(t)) <= 72 for t in hdul[0].header["HISTORY"])
     assert op.restore_dropped() == 1
     assert [c.image for c in hdul[0].header.cards if c.keyword != "HISTORY"] == image_before
+
+
+def test_undeprecate_restores_comment():
+    from rectifits.adapters.fits import FitsAdapter
+
+    hdul = fits.HDUList([fits.PrimaryHDU()])
+    hdul[0].header["DETSEC"] = ("[1:2,1:2]", "old meaning")
+    op = Operations(FitsAdapter.from_hdulist(hdul), revision="r9")
+    op.deprecate("DETSEC", replacement="DATASEC")
+    assert hdul[0].header.comments["DETSEC"] == "DEPRECATED[r9]: use DATASEC | old meaning"
+    assert op.undeprecate("DETSEC") and hdul[0].header.comments["DETSEC"] == "old meaning"
+    assert not op.undeprecate("DETSEC")

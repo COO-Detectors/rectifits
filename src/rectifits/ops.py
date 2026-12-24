@@ -308,6 +308,16 @@ class Operations:
             marker += f" | {orig}"
         self._set_comment(key, marker, u, nth)
 
+    def undeprecate(self, key: str, unit: Unit | None = None, nth: int = 0) -> bool:
+        """Remove a card's deprecation marker, putting its original comment back
+        (the inverse of :meth:`deprecate`). Returns whether there was a marker."""
+        u = self._u(unit)
+        dep = self._deprecation(key, u, nth)
+        if dep is None:
+            return False
+        self._set_comment(key, dep.original_comment, u, nth)
+        return True
+
     def deprecated(self, unit: Unit | None = None) -> list[Deprecation]:
         """Every card carrying a deprecation marker, in header order."""
         u = self._u(unit)
