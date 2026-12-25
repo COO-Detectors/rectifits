@@ -73,6 +73,9 @@ package = "dtu"
 files = ["**/*.fits"]
 ```
 
+`package` is always an installed package or importable module, never a folder that happens to
+have the same name.
+
 The package can define `VERSIONS` (default `<package>/versions`), `STAMP_KEY`,
 `detect_start(adapter)` (the revision of an unstamped file, e.g. from which writer version
 made it), and `load_context(path)` (data revisions read as `op.context`, e.g. the run's
@@ -129,7 +132,7 @@ upgrade:
 | `op.transform(key, fn, unit=)` | replace value with `fn(value)` |
 | `op.history(text)` | add a FITS HISTORY card |
 | `op.commentary(kind=)` / `op.add_commentary(text, kind=)` / `op.delete_commentary(match, kind=)` | read, add or remove COMMENT/HISTORY cards (exact text, regex or predicate) |
-| `op.adapter.header(unit)` | raw astropy `Header`, for anything else |
+| `op.adapter.header(unit)` | raw astropy `Header`, for anything else (these edits don't show in dry runs and can't be undone if a later step fails) |
 | `op.deprecate(key, replacement=, reason=)` | mark a card `DEPRECATED[<rev>]: use <replacement> \| <old comment>` without removing it |
 | `op.undeprecate(key, unit=)` | remove the marker and restore the old comment (for downgrades) |
 | `op.deprecated(unit=)` | every marked card (key, revision, replacement, value) |
@@ -214,6 +217,9 @@ Set `stamp` in `rectifits.toml`:
   Existing files in `DIR` are never overwritten, and a copy whose migration fails is
   removed. Without `--copy-to`, files are migrated in place.
 - `CHECKSUM`/`DATASUM` are refreshed on edited HDUs that had them.
+- Rewritten files keep their permissions, and `.fits.gz` files stay compressed. Symlinks and
+  read-only files are refused; make them writable first, or use `--copy-to`.
+- `rectifits stamp` with `stamp = "sidecar"` only updates the manifest, never the files.
 - Each file migrates as one unit: if any revision fails, the file is left untouched
   and the run continues with the next file.
 

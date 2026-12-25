@@ -78,6 +78,7 @@ def _migrate_copy(config, rf, store, path, copy_to, target, direction) -> FileRe
     # The original's revision: its sidecar entry is keyed by the original's path.
     with adapter_for(path, writable=False, stamp_key=stamp_key) as adapter:
         start = current_revision(rf, store, path, adapter)
+        recorded = store.read(path, adapter)  # None if ``start`` came from detect_start
     shutil.copyfile(path, dest)  # follows symlinks (git-annex); doesn't copy read-only modes
     try:
         result = _migrate_one(config, rf, store, dest, target, direction, False, False,
@@ -88,7 +89,8 @@ def _migrate_copy(config, rf, store, path, copy_to, target, direction) -> FileRe
             store.sidecar.set(dest, None)  # the copy is gone, so is its entry
         raise
     if not result.applied and config.uses_sidecar:
-        store.sidecar.set(dest, start)  # already at target: still record the copy's revision
+        # Already at the target: the copy is stamped (or not) as the original is.
+        store.sidecar.set(dest, recorded)
         store.save()
     result.path, result.copy = path, dest
     return result
@@ -133,9 +135,14 @@ def stamp(config: Config, rf: Rectifier, files: list[Path], target: str) -> list
     results = []
     for path in files:
         try:
-            with adapter_for(path, writable=True, stamp_key=stamp_key) as adapter:
-                before = adapter.read_stamp() if config.uses_file_stamp else store.sidecar.get(path)
-                store.write(path, adapter, dest)
+            # With the stamp only in the sidecar, the file itself (perhaps read-only) isn't written.
+            in_file = config.uses_file_stamp
+            with adapter_for(path, writable=in_file, stamp_key=stamp_key) as adapter:
+                before = adapter.read_stamp() if in_file else store.sidecar.get(path)
+                if in_file:
+                    store.write(path, adapter, dest)
+                else:
+                    store.sidecar.set(path, dest)
             results.append(FileResult(path, before, dest))
         except Exception as e:
             results.append(FileResult(path, None, None, error=f"{type(e).__name__}: {e}"))

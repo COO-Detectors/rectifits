@@ -6,6 +6,7 @@ or EXTNAME), a group or dataset in HDF5 (addressed by path).
 
 from __future__ import annotations
 
+import os
 from abc import ABC, abstractmethod
 from pathlib import Path
 from typing import Any, Iterator
@@ -15,11 +16,25 @@ Unit = int | str
 _MISSING = object()
 
 
+class _Unparsable:
+    """Stands in for the value of a card that can't be parsed."""
+
+    def __repr__(self) -> str:
+        return "<unparsable>"
+
+
+UNPARSABLE = _Unparsable()
+
+
 class HeaderAdapter(ABC):
     """Open a file, read and edit its header keys, and write it back (or not)."""
 
     #: Unit used when an op does not name one.
     default_unit: Unit = 0
+    #: Whether the format can hold NaN and infinity.
+    supports_nan: bool = True
+    #: Whether keys differing only in case are different keys (which are then unique).
+    case_sensitive: bool = True
 
     def __init__(self, path: Path | None, writable: bool):
         self.path = Path(path) if path is not None else None
@@ -66,33 +81,43 @@ class HeaderAdapter(ABC):
     # -- card-level access (positions, duplicates) ---------------------------
     # Fallbacks for formats without ordered, duplicable cards (HDF5).
     def cards(self, unit: Unit) -> list[tuple[str, Any, str | None]]:
-        """``(key, value, comment)`` for every keyword card, in order."""
+        """``(key, value, comment)`` for every keyword card, in order. The value of a card
+        that can't be parsed is ``UNPARSABLE``."""
         return [(k, self.get(k, unit), self.get_comment(k, unit)) for k in self.keys(unit)]
 
     def set_comment(self, key: str, comment: str, unit: Unit, nth: int = 0) -> None:
         self.set(key, self.get(key, unit), unit, comment)
 
-    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, unit: Unit) -> None:
-        """Add ``key`` right after occurrence ``nth`` of ``anchor`` (fallback: anywhere)."""
+    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None,
+                     unit: Unit) -> int | None:
+        """Add ``key`` right after occurrence ``nth`` of ``anchor`` (fallback: anywhere).
+        Returns its position, for formats that have one."""
         self.set(key, value, unit, comment)
+        return None
 
-    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str]:
-        """Remove one card; return ``(position, text)`` so :meth:`insert_card` can undo it.
-        ``text`` is the card serialised as a string (FITS: its card image; otherwise
-        JSON ``[key, value, comment]``), which is also what HISTORY archives hold."""
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str, Any]:
+        """Remove one card; return ``(position, text, card)``. ``card`` is for
+        :meth:`insert_card`, to undo it. ``text`` is the card serialised as a string (FITS:
+        its card image; otherwise JSON ``[key, value, comment]``), as HISTORY archives hold."""
         text = card_to_json(key, self.get(key, unit), self.get_comment(key, unit))
         self.delete(key, unit)
-        return None, text
+        return None, text, text
+
+    def delete_at(self, position: int, key: str, unit: Unit) -> None:
+        """Remove the card at ``position``, which should be called ``key``."""
+        self.delete(key, unit)
 
     def parse_card(self, text: str) -> tuple[Any, str, str]:
         """``(card, key, comment)`` from a :meth:`delete_card` text; ``card`` goes to :meth:`insert_card`."""
         key, _, comment = card_from_json(text)
         return text, key, comment or ""
 
-    def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
-        """Re-insert a card returned by :meth:`delete_card` (or parsed from its text)."""
+    def insert_card(self, position: int | None, card: Any, unit: Unit) -> int | None:
+        """Re-insert a card returned by :meth:`delete_card` (or parsed from its text), at the
+        end if ``position`` is None. Returns its position, for formats that have one."""
         key, value, comment = card_from_json(card) if isinstance(card, str) else card
         self.set(key, value, unit, comment)
+        return None
 
     def card_index(self, key: str, unit: Unit, nth: int = 0) -> int | None:
         """Position of a card, for formats where order means something (else None)."""
@@ -106,8 +131,13 @@ class HeaderAdapter(ABC):
     def add_commentary(self, kind: str, text: str, unit: Unit) -> None:
         raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
 
-    def delete_commentary(self, kind: str, text: str, unit: Unit) -> bool:
-        """Remove the last ``kind`` card whose text equals ``text``; return whether one was found."""
+    def delete_commentary(self, kind: str, text: str, unit: Unit) -> int | None:
+        """Remove the last ``kind`` card whose text equals ``text``; return the position it
+        had (for :meth:`insert_commentary`), or None if there is none."""
+        raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
+
+    def insert_commentary(self, kind: str, text: str, position: int, unit: Unit) -> None:
+        """Put back a card removed by :meth:`delete_commentary`."""
         raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
 
     # -- revision stamp ----------------------------------------------------
@@ -132,6 +162,18 @@ class HeaderAdapter(ABC):
     def __exit__(self, *exc):
         self.close()
         return False
+
+
+def check_replaceable(path: Path) -> None:
+    """Refuse to replace a file that is a symlink or that its owner made read-only.
+    (Renaming a new file over it would succeed, whatever its permissions.)"""
+    if path.is_symlink():
+        raise PermissionError(
+            f"{path.name} is a symlink (a locked git-annex file?); refusing to write "
+            "through it. Unlock it first (e.g. 'git annex unlock'), or use --copy-to / the library."
+        )
+    if not os.access(path, os.W_OK):
+        raise PermissionError(f"{path.name} is read-only; make it writable first, or use --copy-to")
 
 
 def adapter_for(path: Path, writable: bool, stamp_key: str | None = None) -> HeaderAdapter:

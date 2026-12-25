@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import json
 import re
 import sys
 import uuid
@@ -32,7 +33,7 @@ sidecar = "rectifits-manifest.json"
 """
 
 PY_TEMPLATE = '''\
-"""{message}
+"""{doc}
 
 Revision ID: {rev}
 Revises: {down_str}
@@ -43,7 +44,7 @@ from rectifits import helpers  # noqa: F401
 
 revision = "{rev}"
 down_revision = {down!r}
-message = "{message}"
+message = {message!r}
 
 
 def upgrade(op):
@@ -57,7 +58,7 @@ def downgrade(op):
 YAML_TEMPLATE = """\
 revision: {rev}
 down_revision: {down_yaml}
-message: "{message}"
+message: {message}
 # created: {created}
 
 upgrade:
@@ -94,6 +95,13 @@ def cmd_init(args) -> int:
     return 0
 
 
+def _python_script(rev: str, down, down_str: str, message: str, created: str) -> str:
+    doc = message.replace("\\", "\\\\").replace('"""', "'''")
+    if doc.endswith('"'):
+        doc += " "
+    return PY_TEMPLATE.format(rev=rev, down=down, down_str=down_str, doc=doc, message=message, created=created)
+
+
 def cmd_revision(args) -> int:
     cfg = load_config(args.config)
     rf = _rf(cfg)
@@ -107,15 +115,14 @@ def cmd_revision(args) -> int:
             print(f"Multiple heads {heads}; pass --head, or use 'rectifits merge'", file=sys.stderr)
             return 1
         down = heads[0] if heads else None
-    slug = re.sub(r"[^a-z0-9]+", "_", args.message.lower()).strip("_")[:40]
+    slug = re.sub(r"[^a-z0-9]+", "_", args.message.lower()).strip("_")[:40] or "revision"
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    msg = args.message.replace('"', "'")
     if args.yaml:
         path = versions / f"{rev}_{slug}.yaml"
-        path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=down or "null", message=msg, created=created))
+        path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=json.dumps(down), message=json.dumps(args.message), created=created))
     else:
         path = versions / f"{rev}_{slug}.py"
-        path.write_text(PY_TEMPLATE.format(rev=rev, down=down, down_str=down or "<base>", message=msg, created=created))
+        path.write_text(_python_script(rev, down, down or "<base>", args.message, created))
     print(f"Created {path}")
     return 0
 
@@ -130,9 +137,9 @@ def cmd_merge(args) -> int:
         return 1
     rev = uuid.uuid4().hex[:12]
     created = datetime.now(timezone.utc).isoformat(timespec="seconds")
-    msg = (args.message or "merge " + ", ".join(p[:8] for p in parents)).replace('"', "'")
+    msg = args.message or "merge " + ", ".join(p[:8] for p in parents)
     path = rf.versions / f"{rev}_merge.py"
-    path.write_text(PY_TEMPLATE.format(rev=rev, down=parents, down_str=", ".join(parents), message=msg, created=created))
+    path.write_text(_python_script(rev, parents, ", ".join(parents), msg, created))
     print(f"Created {path}")
     return 0
 
@@ -318,7 +325,7 @@ def main(argv: list[str] | None = None) -> int:
         args.files = list(args.files) + extra
     try:
         return args.fn(args)
-    except (RevisionError, FileNotFoundError, ValueError, LookupError) as e:
+    except (RevisionError, FileNotFoundError, ValueError, LookupError, ImportError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
 

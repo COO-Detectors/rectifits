@@ -38,7 +38,7 @@ from typing import Any, Iterator
 
 import numpy as np
 
-from rectifits.adapters.base import HeaderAdapter, Unit, card_from_json, card_to_json
+from rectifits.adapters.base import HeaderAdapter, Unit, card_from_json, card_to_json, check_replaceable
 
 DEFAULT_STAMP_KEY = "rectifits_revision"
 COMMENTS_ATTR = "rectifits_comments"
@@ -270,12 +270,12 @@ class Hdf5Adapter(HeaderAdapter):
             return None
         return _Stored.read(attrs, key)
 
-    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str]:
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str, Any]:
         value, stored = self.get(key, unit), self._storage(key, unit)
         exact = stored is not None and stored.data is not None and same_value(stored.value, value)
         text = card_to_json(key, value, self.get_comment(key, unit), stored.storage if exact else None)
         self.delete(key, unit)
-        return None, text
+        return None, text, text
 
     def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
         super().insert_card(position, card, unit)
@@ -317,7 +317,7 @@ class Hdf5Adapter(HeaderAdapter):
         self._changed = True
         self._load_json(unit, COMMENTARY_ATTR, self._commentary).setdefault(kind.upper(), []).append(text)
 
-    def delete_commentary(self, kind: str, text: str, unit: Unit) -> bool:
+    def delete_commentary(self, kind: str, text: str, unit: Unit) -> int | None:
         d = self._load_json(unit, COMMENTARY_ATTR, self._commentary)
         texts = d.get(kind.upper(), [])
         for i in range(len(texts) - 1, -1, -1):  # the last match, as FITS does
@@ -326,8 +326,12 @@ class Hdf5Adapter(HeaderAdapter):
                 self._changed = True
                 if not texts:
                     del d[kind.upper()]
-                return True
-        return False
+                return i
+        return None
+
+    def insert_commentary(self, kind: str, text: str, position: int, unit: Unit) -> None:
+        self._changed = True
+        self._load_json(unit, COMMENTARY_ATTR, self._commentary).setdefault(kind.upper(), []).insert(position, text)
 
     # -- stamp -----------------------------------------------------------------
     def read_stamp(self) -> str | None:
@@ -389,8 +393,7 @@ class Hdf5Adapter(HeaderAdapter):
     def _commit_by_copy(self) -> None:
         h5py = _h5py()
         path = self.path
-        if path.is_symlink():
-            raise PermissionError(f"{path} is a symlink (a locked git-annex file?); unlock it first")
+        check_replaceable(path)
         tmp = path.with_name(f".{path.name}.rectifits-tmp")
         self._f.close()
         try:

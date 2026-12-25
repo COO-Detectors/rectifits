@@ -83,10 +83,14 @@ def load_python(path: Path) -> Revision:
 def load_yaml(path: Path) -> Revision:
     from rectifits.yamlrev import compile_steps, invert_steps
 
-    doc = yaml.safe_load(path.read_text()) or {}
-    if "revision" not in doc or "upgrade" not in doc:
+    try:
+        doc = yaml.safe_load(path.read_text()) or {}
+    except yaml.YAMLError as e:
+        raise RevisionError(f"{path.name}: not valid YAML: {e}") from e
+    if not isinstance(doc, dict) or "revision" not in doc or "upgrade" not in doc:
         raise RevisionError(f"{path.name}: YAML revisions need 'revision' and 'upgrade'")
     up_steps = doc["upgrade"] or []
+    upgrade = compile_steps(up_steps, path)  # first: it checks the steps
     if "downgrade" in doc:
         down = compile_steps(doc["downgrade"] or [], path)
     else:
@@ -97,7 +101,7 @@ def load_yaml(path: Path) -> Revision:
         down=_as_tuple(doc.get("down_revision")),
         message=str(doc.get("message", "")),
         path=path,
-        upgrade=compile_steps(up_steps, path),
+        upgrade=upgrade,
         downgrade=down,
     )
 
@@ -156,6 +160,8 @@ class RevisionGraph:
         """Turn 'head', 'base', a full/partial id, or '+N'/'-N' into a revision id."""
         if spec in (None, "base"):
             return None
+        if spec in self.revs:  # also when it is the start of another id
+            return spec
         if spec == "head":
             heads = self.heads
             if not heads:

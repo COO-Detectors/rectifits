@@ -9,6 +9,7 @@ This set is a starting point; grow it from the errors real data shows.
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Any
 
@@ -55,20 +56,27 @@ def normalize_date(op: Operations, key: str = "DATE-OBS", unit: Unit | None = No
 
 
 def to_number(op: Operations, key: str, unit: Unit | None = None) -> bool:
-    """Turn a numeric value stored as a string (``'12.5'``) into int or float."""
+    """Turn a numeric value stored as a string (``'12.5'``) into int or float.
+
+    Left alone: text that isn't a number, ``'1_000'`` (Python's notation, not data), and
+    ``'nan'`` or ``'inf'`` in FITS headers, which can't hold them as numbers.
+    """
 
     def conv(v: Any) -> Any:
         if not isinstance(v, str):
             return v
         s = v.strip()
+        if "_" in s:
+            return v
         try:
             return int(s)
         except ValueError:
             pass
         try:
-            return float(s.replace("D", "E").replace("d", "e"))  # Fortran exponents
+            number = float(s.replace("D", "E").replace("d", "e"))  # Fortran exponents
         except ValueError:
             return v
+        return number if math.isfinite(number) or op.adapter.supports_nan else v
 
     return op.transform(key, conv, unit=unit)
 
@@ -111,20 +119,22 @@ def rename_many(op: Operations, mapping: dict[str, str], unit: Unit | None = Non
 def normalize_unit(op: Operations, key: str = "BUNIT", unit: Unit | None = None) -> bool:
     """Rewrite a unit string into the form astropy writes for FITS (``'degrees'`` → ``'deg'``).
 
-    Leaves the value alone if astropy cannot parse it.
+    A plural that astropy doesn't know is read as its singular. Leaves the value alone if
+    astropy cannot parse it.
     """
     import astropy.units as u
 
     def conv(v: Any) -> Any:
         if not isinstance(v, str) or not v.strip():
             return v
-        try:
-            return u.Unit(v.strip(), parse_strict="raise").to_string("fits")
-        except (ValueError, TypeError):
-            try:
-                return u.Unit(v.strip(), format="generic", parse_strict="raise").to_string("fits")
-            except (ValueError, TypeError):
-                return v
+        text = v.strip()
+        for name in (text, text[:-1] if text.isalpha() and len(text) > 3 and text.endswith("s") else None):
+            if name:
+                try:
+                    return u.Unit(name, parse_strict="raise").to_string("fits")
+                except (ValueError, TypeError):
+                    pass
+        return v
 
     return op.transform(key, conv, unit=unit)
 
@@ -137,21 +147,21 @@ def fits_verify_fix(op: Operations) -> list[str]:
     import warnings
 
     from rectifits.adapters.fits import FitsAdapter
-    from rectifits.ops import _ABSENT, Change
+    from rectifits.ops import _ABSENT, UNPARSABLE, Change
 
     if not isinstance(op.adapter, FitsAdapter):
         raise TypeError("fits_verify_fix needs a FITS file")
     hdul = op.adapter.hdul
-    before = [{c.keyword: c.value for c in h.header.cards} for h in hdul]
+    originals = [h.header.copy() for h in hdul]  # for undoing
+    before = [{k: v for k, v, _ in op.adapter.cards(i)} for i in range(len(hdul))]
     with warnings.catch_warnings(record=True) as caught:
         warnings.simplefilter("always")
         hdul.verify("fix+warn")
-    for i, h in enumerate(hdul):
-        for k, v in ((c.keyword, c.value) for c in h.header.cards):
-            if k in ("COMMENT", "HISTORY", ""):
-                continue
-            old = before[i].get(k, _ABSENT)
-            if old is _ABSENT or old != v:
-                op.changes.append(Change("set", i, k, old, v))
-                op.adapter._touched.add(i)
+    for i in range(len(hdul)):
+        fixed = [Change("verify_fix", i, k, before[i].get(k, _ABSENT), v) for k, v, _ in op.adapter.cards(i)
+                 if before[i].get(k, _ABSENT) is _ABSENT or before[i][k] != v]
+        if fixed:
+            fixed[0].card = originals[i]
+            op.changes.extend(fixed)
+            op.adapter.header(i)  # marks it as changed
     return [str(w.message) for w in caught]

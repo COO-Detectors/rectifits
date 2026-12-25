@@ -6,18 +6,21 @@ Keys longer than 8 characters are written as HIERARCH cards by astropy.
 
 from __future__ import annotations
 
+import copy
+import gzip
 import os
 import re
+import shutil
 import warnings
 from pathlib import Path
 from typing import Any, Iterator
 
 from astropy import log
 from astropy.io import fits
-from astropy.io.fits.verify import VerifyWarning
+from astropy.io.fits.verify import VerifyError, VerifyWarning
 from astropy.utils.exceptions import AstropyUserWarning
 
-from rectifits.adapters.base import HeaderAdapter, Unit
+from rectifits.adapters.base import UNPARSABLE, HeaderAdapter, Unit, check_replaceable
 
 DEFAULT_STAMP_KEY = "RECTREV"
 STAMP_COMMENT = "rectifits header revision"
@@ -56,8 +59,18 @@ def _is_protected(key: str) -> bool:
     return False
 
 
+def _value(card: fits.Card) -> Any:
+    """A card's value; one broken card shouldn't make the rest of the header unreadable."""
+    try:
+        return card.value
+    except VerifyError:
+        return UNPARSABLE
+
+
 class FitsAdapter(HeaderAdapter):
     default_unit: Unit = 0
+    supports_nan = False
+    case_sensitive = False
 
     def __init__(self, path: Path, writable: bool, stamp_key: str | None = None):
         super().__init__(path, writable)
@@ -94,7 +107,13 @@ class FitsAdapter(HeaderAdapter):
         return self._hdul.index_of(unit)
 
     def header(self, unit: Unit = 0) -> fits.Header:
-        """Direct access to an astropy Header, for edge cases the op API lacks."""
+        """Direct access to an astropy Header, for edge cases the op API lacks. Edits made
+        through it don't show in dry runs and can't be undone. Its checksum, if it has one,
+        is refreshed on commit, since the caller may have changed it."""
+        self._touched.add(self._index(unit))
+        return self._header(unit)
+
+    def _header(self, unit: Unit) -> fits.Header:
         return self._hdul[self._index(unit)].header
 
     @property
@@ -106,13 +125,13 @@ class FitsAdapter(HeaderAdapter):
         return list(range(len(self._hdul)))
 
     def has(self, key: str, unit: Unit) -> bool:
-        return key in self.header(unit)
+        return key in self._header(unit)
 
     def get(self, key: str, unit: Unit, default: Any = None) -> Any:
-        return self.header(unit).get(key, default)
+        return self._header(unit).get(key, default)
 
     def get_comment(self, key: str, unit: Unit) -> str | None:
-        h = self.header(unit)
+        h = self._header(unit)
         return h.comments[key] if key in h else None
 
     def set(self, key: str, value: Any, unit: Unit, comment: str | None = None) -> None:
@@ -137,10 +156,10 @@ class FitsAdapter(HeaderAdapter):
 
     def _occurrences(self, key: str, unit: Unit) -> list[int]:
         want = _bare(key).upper()
-        return [i for i, c in enumerate(self.header(unit).cards) if c.keyword.upper() == want]
+        return [i for i, c in enumerate(self._header(unit).cards) if c.keyword.upper() == want]
 
     def get_all(self, key: str, unit: Unit) -> list[Any]:
-        h = self.header(unit)
+        h = self._header(unit)
         return [h.cards[i].value for i in self._occurrences(key, unit)]
 
     def rename_key(self, old: str, new: str, unit: Unit, nth: int = 0) -> int:
@@ -164,7 +183,7 @@ class FitsAdapter(HeaderAdapter):
         return self._occurrences(new, unit).index(i)
 
     def cards(self, unit: Unit) -> list[tuple[str, Any, str | None]]:
-        return [(c.keyword, c.value, c.comment) for c in self.header(unit).cards
+        return [(c.keyword, _value(c), c.comment) for c in self._header(unit).cards
                 if c.keyword not in ("COMMENT", "HISTORY", "")]
 
     def _nth_index(self, key: str, unit: Unit, nth: int) -> int:
@@ -182,7 +201,8 @@ class FitsAdapter(HeaderAdapter):
             self._hdul[idx].header.comments[i] = comment
         self._touched.add(idx)
 
-    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, unit: Unit) -> None:
+    def insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None,
+                     unit: Unit) -> int:
         if _is_protected(_bare(key)):
             raise PermissionError(f"Refusing to add structural keyword {key!r}")
         idx = self._index(unit)
@@ -192,19 +212,29 @@ class FitsAdapter(HeaderAdapter):
             warnings.simplefilter("ignore", AstropyUserWarning)
             self._hdul[idx].header.insert(i + 1, card)
         self._touched.add(idx)
+        return i + 1
 
-    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, Any]:
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str, Any]:
         if _is_protected(_bare(key)):
             raise PermissionError(f"Refusing to delete structural keyword {key!r}")
         idx = self._index(unit)
         h = self._hdul[idx].header
         i = self._nth_index(key, unit, nth)
-        image = h.cards[i].image
+        card = h.cards[i]
+        original = copy.copy(card)  # first: ``image`` repairs a broken card
+        image = card.image
         del h[i]
         self._touched.add(idx)
-        return i, image
+        return i, image, original
 
-    def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
+    def delete_at(self, position: int, key: str, unit: Unit) -> None:
+        idx = self._index(unit)
+        occ = self._occurrences(key, unit)
+        # Edits made directly in the header may have moved the card.
+        del self._hdul[idx].header[position if position in occ else occ[-1]]
+        self._touched.add(idx)
+
+    def insert_card(self, position: int | None, card: Any, unit: Unit) -> int:
         idx = self._index(unit)
         h = self._hdul[idx].header
         c = card if isinstance(card, fits.Card) else fits.Card.fromstring(card)
@@ -215,6 +245,7 @@ class FitsAdapter(HeaderAdapter):
             else:
                 h.insert(position, c)
         self._touched.add(idx)
+        return len(h.cards) - 1 if position is None else position
 
     def parse_card(self, text: str) -> tuple[Any, str, str]:
         card = fits.Card.fromstring(text.ljust(80 * max(1, -(-len(text) // 80))))
@@ -224,10 +255,10 @@ class FitsAdapter(HeaderAdapter):
         return self._nth_index(key, unit, nth)
 
     def keys(self, unit: Unit) -> Iterator[str]:
-        return iter(k for k in self.header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))
+        return iter(k for k in self._header(unit).keys() if k not in ("COMMENT", "HISTORY", ""))
 
     def commentary(self, kind: str, unit: Unit) -> list[str]:
-        return [str(c.value) for c in self.header(unit).cards if c.keyword == kind.upper()]
+        return [str(c.value) for c in self._header(unit).cards if c.keyword == kind.upper()]
 
     def add_commentary(self, kind: str, text: str, unit: Unit) -> None:
         kind = kind.upper()
@@ -241,7 +272,7 @@ class FitsAdapter(HeaderAdapter):
             raise ValueError(f"not a commentary keyword: {kind}")
         self._touched.add(idx)
 
-    def delete_commentary(self, kind: str, text: str, unit: Unit) -> bool:
+    def delete_commentary(self, kind: str, text: str, unit: Unit) -> int | None:
         kind = kind.upper()
         idx = self._index(unit)
         h = self._hdul[idx].header
@@ -250,8 +281,24 @@ class FitsAdapter(HeaderAdapter):
             if c.keyword == kind and str(c.value) == text:
                 del h[i]
                 self._touched.add(idx)
-                return True
-        return False
+                return i
+        return None
+
+    def insert_commentary(self, kind: str, text: str, position: int, unit: Unit) -> None:
+        idx = self._index(unit)
+        self._hdul[idx].header.insert(position, fits.Card(kind.upper(), text))
+        self._touched.add(idx)
+
+    def restore_header(self, header: fits.Header, unit: Unit) -> None:
+        """Put back every card of ``header``, a copy taken earlier."""
+        idx = self._index(unit)
+        h = self._hdul[idx].header
+        with warnings.catch_warnings(), log.log_to_list():
+            warnings.simplefilter("ignore", AstropyUserWarning)
+            h.clear()
+            for card in header.cards:
+                h.append(card, end=True)
+        self._touched.add(idx)
 
     def add_history(self, text: str, unit: Unit = 0) -> None:
         self.add_commentary("HISTORY", text, unit)
@@ -273,11 +320,7 @@ class FitsAdapter(HeaderAdapter):
     def commit(self) -> None:
         if not self.writable:
             raise RuntimeError("commit() on a read-only adapter")
-        if self.path.is_symlink():
-            raise PermissionError(
-                f"{self.path.name} is a symlink (a locked git-annex file?); refusing to write "
-                "through it. Unlock it first (e.g. 'git annex unlock'), or use --dry-run / the library."
-            )
+        check_replaceable(self.path)
         # Refresh CHECKSUM/DATASUM where they existed, so edited files still verify.
         for idx in self._touched:
             h = self._hdul[idx].header
@@ -285,7 +328,17 @@ class FitsAdapter(HeaderAdapter):
                 self._hdul[idx].add_checksum()
         tmp = self.path.with_name(f".{self.path.name}.rectifits-tmp")
         try:
-            self._hdul.writeto(tmp, output_verify="silentfix", overwrite=True)
+            with open(self.path, "rb") as f:
+                gzipped = f.read(2) == b"\x1f\x8b"
+            with open(tmp, "wb") as f:
+                if gzipped:  # astropy would go by the temporary file's name, and not compress
+                    with gzip.GzipFile(self.path.name.removesuffix(".gz"), "wb", fileobj=f) as z:
+                        self._hdul.writeto(z, output_verify="silentfix")
+                else:
+                    self._hdul.writeto(f, output_verify="silentfix")
+                f.flush()
+                os.fsync(f.fileno())
+            shutil.copymode(self.path, tmp)
             os.replace(tmp, self.path)
         finally:
             tmp.unlink(missing_ok=True)

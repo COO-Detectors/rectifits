@@ -292,11 +292,8 @@ def load(source: str | Path | types.ModuleType) -> Rectifier:
     """
     if isinstance(source, types.ModuleType):
         return _from_module(source)
-    if isinstance(source, str):
-        eps = importlib.metadata.entry_points(group=ENTRY_POINT_GROUP)
-        match = [ep for ep in eps if ep.name == source]
-        if match:
-            return _from_module(match[0].load(), name=source)
+    if isinstance(source, str) and (ep := _entry_point(source)):
+        return _from_module(ep.load(), name=source)
     p = Path(source).expanduser()
     if p.is_file() and p.name == CONFIG_NAME:
         return from_config(p)
@@ -304,19 +301,36 @@ def load(source: str | Path | types.ModuleType) -> Rectifier:
         return from_config(p / CONFIG_NAME)
     if p.is_dir():
         return Rectifier(RevisionGraph.from_directory(p), name=str(p), versions=p)
-    if isinstance(source, str):
+    return load_package(str(source))
+
+
+def _entry_point(name: str):
+    for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP):
+        if ep.name == name:
+            return ep
+    return None
+
+
+def load_package(name: str) -> Rectifier:
+    """Load an installed revision package (by entry point), or a module, by name. Unlike
+    :func:`load`, never takes ``name`` for a file or folder in the current directory."""
+    if ep := _entry_point(name):
+        return _from_module(ep.load(), name=name)
+    if all(part.isidentifier() for part in name.split(".")):
         try:
-            return _from_module(importlib.import_module(source))
-        except ModuleNotFoundError:
-            pass
+            return _from_module(importlib.import_module(name))
+        except ModuleNotFoundError as e:
+            # A package that exists but needs something that doesn't: say what is missing.
+            if not (e.name and (name == e.name or name.startswith(e.name + "."))):
+                raise
     available = sorted(ep.name for ep in importlib.metadata.entry_points(group=ENTRY_POINT_GROUP))
-    raise LookupError(f"Cannot load revisions from {source!r}. Installed revision packages: {available or 'none'}")
+    raise LookupError(f"Cannot load revisions from {name!r}. Installed revision packages: {available or 'none'}")
 
 
 def from_config(path: Path) -> Rectifier:
     cfg = load_config(path)
     if cfg.package:
-        r = load(cfg.package)
+        r = load_package(cfg.package)
         if cfg.stamp_key:
             r.stamp_key = cfg.stamp_key
         return r

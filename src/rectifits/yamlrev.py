@@ -22,25 +22,51 @@ from pathlib import Path
 from typing import Any
 
 from rectifits.ops import Operations
+from rectifits.revision import RevisionError
 
 
-class YamlRevisionError(Exception):
+class YamlRevisionError(RevisionError):
     pass
+
+
+#: Step -> (required arguments, optional arguments); None: any (passed to the helper).
+_STEPS: dict[str, tuple[set[str], set[str] | None]] = {
+    "rename": ({"from", "to"}, {"unit", "overwrite"}),
+    "set": ({"key", "value"}, {"unit", "comment", "if_missing"}),
+    "delete": ({"key"}, {"unit"}),
+    "move": ({"key", "from", "to"}, {"overwrite"}),
+    "helper": ({"name"}, None),
+    "history": ({"text"}, {"unit"}),
+}
 
 
 def _one(step: dict, path: Path) -> tuple[str, dict]:
     if not isinstance(step, dict) or len(step) != 1:
         raise YamlRevisionError(f"{path.name}: each step must be a one-key mapping, got {step!r}")
     (name, args), = step.items()
-    return name, dict(args or {})
+    if name not in _STEPS:
+        raise YamlRevisionError(f"{path.name}: unknown step {name!r}; expected one of {sorted(_STEPS)}")
+    args = args or {}
+    if not isinstance(args, dict):
+        raise YamlRevisionError(f"{path.name}: {name} needs a mapping of arguments, got {args!r}")
+    required, optional = _STEPS[name]
+    if missing := required - set(args):
+        raise YamlRevisionError(f"{path.name}: {name} needs {sorted(missing)}, got {args!r}")
+    if optional is not None and (unknown := set(args) - required - optional):
+        raise YamlRevisionError(f"{path.name}: {name} has no argument {sorted(map(str, unknown))}")
+    if name == "helper":
+        from rectifits import helpers
+
+        if args["name"] not in helpers.__all__:
+            raise YamlRevisionError(f"{path.name}: unknown helper {args['name']!r}; "
+                                    f"expected one of {sorted(helpers.__all__)}")
+    return name, dict(args)
 
 
 def compile_steps(steps: list[dict], path: Path):
+    if not isinstance(steps, list):
+        raise YamlRevisionError(f"{path.name}: expected a list of steps, got {steps!r}")
     parsed = [_one(s, path) for s in steps]
-    known = {"rename", "set", "delete", "move", "helper", "history"}
-    for name, _ in parsed:
-        if name not in known:
-            raise YamlRevisionError(f"{path.name}: unknown step {name!r}; expected one of {sorted(known)}")
 
     def run(op: Operations) -> None:
         for name, args in parsed:

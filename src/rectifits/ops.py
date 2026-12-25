@@ -28,7 +28,7 @@ import re
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable
 
-from rectifits.adapters.base import HeaderAdapter, Unit
+from rectifits.adapters.base import UNPARSABLE, HeaderAdapter, Unit
 
 _ABSENT = object()
 
@@ -60,10 +60,13 @@ class Change:
     old_comment: str | None = None
     # renames: ``key`` -> ``new_key``; ``nth`` is the occurrence among cards named
     # ``key`` before, ``new_nth`` among cards named ``new_key`` after.
-    # delete_card / insert_card: ``nth`` is the card's position in the header.
     new_key: str | None = None
     nth: int = 0
     new_nth: int = 0
+    # For undoing: where a card was inserted or removed (None: the format has no positions),
+    # and what was removed (a card, or for "verify_fix" the whole header).
+    position: int | None = None
+    card: Any = None
 
     def describe(self) -> str:
         def fmt(v):
@@ -174,18 +177,23 @@ class Operations:
     # -- writing -----------------------------------------------------------
     def set(self, key: str, value: Any, comment: str | None = None, unit: Unit | None = None) -> None:
         """Set ``key`` to ``value``; creates it if missing. Keeps the old comment by default.
+        ``value`` may equal the old one, to set only the comment.
 
         Legacy key with a different value: the original card stays and the value goes to
         ``FIX <KEY>``. Setting a legacy key back to its original value removes the
-        ``FIX`` copy and the deprecation marker (that is how downgrades undo a fix).
+        ``FIX`` copy and the deprecation marker, and puts the original comment back whatever
+        ``comment`` says (that is how downgrades undo a fix).
         """
         u = self._u(unit)
         if self.is_legacy(key) and self.adapter.has(key, u):
             raw = self.adapter.get(key, u)
             fix = self.fix_key(key)
             if _same(raw, value):
-                self._delete(fix, u)
-                self._undeprecate(key, u, replacement=fix)
+                if self.adapter.has(fix, u):
+                    self._delete(fix, u)
+                    self._undeprecate(key, u, replacement=fix)
+                elif comment is not None:
+                    self.set_comment(key, comment, u)
                 return
             if self.adapter.has(fix, u):
                 self._set(fix, value, comment, u)
@@ -201,7 +209,7 @@ class Operations:
         """A card's comment (None if the key is absent). For a deprecated card this is
         the full marker; :meth:`deprecated` gives the original comment."""
         u = self._u(unit)
-        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        cards = self._named(key, u)
         return cards[nth][2] if len(cards) > nth else None
 
     def comment_is(self, key: str, text: str, unit: Unit | None = None, nth: int = 0) -> bool:
@@ -325,8 +333,7 @@ class Operations:
         removed = 0
         for i in range(len(values) - 1, nth, -1):  # back to front: earlier indices stay valid
             if _same(values[i], values[nth]):
-                pos, image = self.adapter.delete_card(key, u, i)
-                self.changes.append(Change("delete_card", u, key, old=image, nth=pos if pos is not None else -1))
+                self._drop_card(key, u, i)
                 removed += 1
         return removed
 
@@ -340,16 +347,18 @@ class Operations:
         from astropy.io import fits
 
         u = self._u(unit)
-        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        cards = self._named(key, u)
         if len(cards) <= nth:
             return False
         name, value, own_comment = cards[nth]
+        if value is UNPARSABLE:
+            raise ValueError(f"cannot copy {name}: its card can't be parsed")
         if len(name) > 8 or name != name.upper():
             name = f"HIERARCH {name}"  # keeps its case, and astropy doesn't warn
         card = fits.Card(name, value, (own_comment if comment is None else comment) or "")
         pos = self.adapter.card_index(before, u) if before and self.adapter.has(before, u) else None
-        self.adapter.insert_card(pos, card, u)
-        self.changes.append(Change("insert_card", u, card.keyword, new=card.image, nth=pos if pos is not None else -1))
+        pos = self.adapter.insert_card(pos, card, u)
+        self.changes.append(Change("insert_card", u, card.keyword, new=card.image, position=pos))
         return True
 
     def move(self, key: str, src: Unit, dst: Unit, overwrite: bool = False) -> bool:
@@ -432,8 +441,7 @@ class Operations:
         existing = {int(m["id"]) for t in self.adapter.commentary("HISTORY", u) if (m := _ARCHIVE_RE.match(t))}
         next_id = max(existing, default=-1) + 1
         for d in reversed(targets):  # back to front, so earlier occurrence numbers stay valid
-            pos, image = self.adapter.delete_card(d.key, u, d.nth)
-            self.changes.append(Change("delete_card", u, d.key, old=image, nth=pos if pos is not None else -1))
+            pos, image = self._drop_card(d.key, u, d.nth)
             body = image.rstrip()
             at = f" @{pos}" if pos is not None else ""
             prefix = f"RFDROP {self.revision or '?'} {next_id} 99/99{at} |"
@@ -483,8 +491,8 @@ class Operations:
             pos = positions.get(g)
             if pos is None and replacement and self.adapter.has(replacement, u):
                 pos = self.adapter.card_index(replacement, u)
-            self.adapter.insert_card(pos, card, u)
-            self.changes.append(Change("insert_card", u, keyword, new=image, nth=pos if pos is not None else -1))
+            pos = self.adapter.insert_card(pos, card, u)
+            self.changes.append(Change("insert_card", u, keyword, new=image, position=pos))
             for text in lines[g]:
                 self.delete_commentary(text, "HISTORY", u)
         return len(groups)
@@ -501,20 +509,22 @@ class Operations:
     def add_commentary(self, text: str, kind: str = "COMMENT", unit: Unit | None = None, _quiet: bool = False) -> None:
         """Append a ``COMMENT`` (or ``HISTORY``) card."""
         u = self._u(unit)
+        before = len(self.adapter.commentary(kind, u))
         try:
             self.adapter.add_commentary(kind, text, u)
         except NotImplementedError:
             if _quiet:
                 return
             raise
-        self.changes.append(Change("add_commentary", u, kind.upper(), new=text))
+        for written in self.adapter.commentary(kind, u)[before:]:  # FITS splits long text
+            self.changes.append(Change("add_commentary", u, kind.upper(), new=written))
 
     def delete_commentary(self, match, kind: str = "COMMENT", unit: Unit | None = None) -> int:
         """Remove ``COMMENT`` (or ``HISTORY``) cards whose text matches.
 
         ``match`` is an exact string (surrounding whitespace ignored), a compiled
         regex (``re.search``), or a predicate ``f(text) -> bool``. Returns how many
-        cards were removed. Undoing re-adds them at the end of the header.
+        cards were removed.
         """
         if isinstance(match, str):
             want = match.strip()
@@ -526,12 +536,24 @@ class Operations:
         u = self._u(unit)
         n = 0
         for text in reversed(self.adapter.commentary(kind, u)):
-            if test(text) and self.adapter.delete_commentary(kind, text, u):
-                self.changes.append(Change("delete_commentary", u, kind.upper(), old=text))
+            if test(text) and (pos := self.adapter.delete_commentary(kind, text, u)) is not None:
+                self.changes.append(Change("delete_commentary", u, kind.upper(), old=text, position=pos))
                 n += 1
         return n
 
     # -- raw primitives (journaled, no legacy logic) ------------------------
+    def _named(self, key: str, u: Unit) -> list[tuple[str, Any, str | None]]:
+        """Every card called ``key`` (ignoring case, unless the format's names are unique)."""
+        if self.adapter.case_sensitive:
+            return [c for c in self.adapter.cards(u) if c[0] == key]
+        return [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+
+    def _drop_card(self, key: str, u: Unit, nth: int) -> tuple[int | None, str]:
+        """Remove one card, leaving others with the same name. Returns its position and text."""
+        pos, text, card = self.adapter.delete_card(key, u, nth)
+        self.changes.append(Change("delete_card", u, key, old=text, position=pos, card=card))
+        return pos, text
+
     def _set(self, key: str, value: Any, comment: str | None, u: Unit) -> None:
         old = self.adapter.get(key, u, _ABSENT)
         old_comment = self.adapter.get_comment(key, u) if old is not _ABSENT else None
@@ -543,27 +565,29 @@ class Operations:
         self.changes.append(Change("set", u, key, old, value, comment, old_comment))
 
     def _delete(self, key: str, u: Unit) -> None:
-        if not self.adapter.has(key, u):
+        """Remove every card called ``key``."""
+        if _bare(key).upper() in ("COMMENT", "HISTORY"):
+            self.delete_commentary(lambda text: True, key, u)
             return
-        old = self.adapter.get(key, u)
-        comment = self.adapter.get_comment(key, u)
-        self.adapter.delete(key, u)
-        self.changes.append(Change("delete", u, key, old, _ABSENT, None, comment))
+        named = self._named(key, u) if self.adapter.has(key, u) else []
+        for nth in reversed(range(len(named))):
+            _, value, comment = named[nth]
+            pos, _, card = self.adapter.delete_card(key, u, nth)
+            self.changes.append(Change("delete", u, key, value, old_comment=comment, position=pos, card=card))
 
     def _delete_nth(self, key: str, u: Unit, nth: int, count: int) -> None:
         """Remove one of the ``count`` cards called ``key``, leaving the others."""
         if count == 1:
             self._delete(key, u)
             return
-        pos, image = self.adapter.delete_card(key, u, nth)
-        self.changes.append(Change("delete_card", u, key, old=image, nth=pos if pos is not None else -1))
+        self._drop_card(key, u, nth)
 
     def _insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, u: Unit) -> None:
-        self.adapter.insert_after(anchor, nth, key, value, comment, u)
-        self.changes.append(Change("set", u, key, _ABSENT, value, comment))
+        pos = self.adapter.insert_after(anchor, nth, key, value, comment, u)
+        self.changes.append(Change("set", u, key, _ABSENT, value, comment, position=pos))
 
     def _set_comment(self, key: str, comment: str, u: Unit, nth: int = 0) -> None:
-        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        cards = self._named(key, u)
         old = cards[nth][2] if cards else None
         if (old or "") == comment:
             return
@@ -582,7 +606,7 @@ class Operations:
             self._set_comment(key, dep.original_comment, u)
 
     def _original_comment(self, key: str, u: Unit, nth: int) -> str | None:
-        cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
+        cards = self._named(key, u)
         comment = cards[nth][2] if cards else None
         m = DEPRECATED_RE.match(comment or "")
         return (m["orig"] or None) if m else comment
@@ -591,7 +615,7 @@ class Operations:
     def revert(self, changes: list[Change]) -> None:
         """Undo a list of recorded changes, newest first.
 
-        Values and comments are restored; a key's position in the header may differ.
+        Values, comments and positions are restored.
         Edits made directly through ``op.adapter`` are not recorded and cannot be undone.
         """
         for ch in reversed(changes):
@@ -599,21 +623,20 @@ class Operations:
                 self.adapter.rename_key(ch.new_key, ch.key, ch.unit, ch.new_nth)
             elif ch.action == "comment":
                 self.adapter.set_comment(ch.key, ch.old_comment or "", ch.unit, ch.nth)
-            elif ch.action == "delete_card":
-                self.adapter.insert_card(None if ch.nth < 0 else ch.nth, ch.old, ch.unit)
-            elif ch.action == "insert_card":
-                pos = None if ch.nth < 0 else ch.nth
-                if pos is not None and hasattr(self.adapter, "header"):
-                    del self.adapter.header(ch.unit)[pos]
-                    self.adapter._touched.add(self.adapter._index(ch.unit))
-                else:
-                    self.adapter.delete(ch.key, ch.unit)
+            elif ch.action == "verify_fix":
+                if ch.card is not None:
+                    self.adapter.restore_header(ch.card, ch.unit)
+            elif ch.action in ("delete", "delete_card"):
+                self.adapter.insert_card(ch.position, ch.card, ch.unit)
             elif ch.action == "add_commentary":
                 self.adapter.delete_commentary(ch.key, ch.new, ch.unit)
             elif ch.action == "delete_commentary":
-                self.adapter.add_commentary(ch.key, ch.old, ch.unit)
-            elif ch.old is _ABSENT:
-                self.adapter.delete(ch.key, ch.unit)
+                self.adapter.insert_commentary(ch.key, ch.old, ch.position, ch.unit)
+            elif ch.action == "insert_card" or ch.old is _ABSENT:
+                if ch.position is None:
+                    self.adapter.delete(ch.key, ch.unit)
+                else:
+                    self.adapter.delete_at(ch.position, ch.key, ch.unit)
             else:
                 self.adapter.set(ch.key, ch.old, ch.unit, ch.old_comment or "")
 
