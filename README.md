@@ -235,5 +235,10 @@ new commit or tag. Push tags with `git push --tags`.
 
 ```bash
 uv venv && uv pip install -e '.[dev]'
-pytest
+pytest                # add --cov for coverage
+ruff check            # lint; --fix corrects what it can
+mypy                  # type check
 ```
+
+CI runs all of these. It fails if coverage (lines and branches) drops below the `fail_under`
+in `pyproject.toml`; the full table is in the summary of each run.

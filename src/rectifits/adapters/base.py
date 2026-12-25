@@ -8,8 +8,9 @@ from __future__ import annotations
 
 import os
 from abc import ABC, abstractmethod
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 Unit = int | str
 
@@ -140,6 +141,10 @@ class HeaderAdapter(ABC):
         """Put back a card removed by :meth:`delete_commentary`."""
         raise NotImplementedError(f"{type(self).__name__} has no {kind} cards")
 
+    def restore_header(self, header: Any, unit: Unit) -> None:
+        """Put back a whole header copied earlier."""
+        raise NotImplementedError(f"{type(self).__name__} can't restore whole headers")
+
     # -- revision stamp ----------------------------------------------------
     @abstractmethod
     def read_stamp(self) -> str | None: ...
@@ -152,6 +157,12 @@ class HeaderAdapter(ABC):
     @abstractmethod
     def commit(self) -> None:
         """Flush changes to disk. Only called when ``writable`` is true."""
+
+    def _own_path(self) -> Path:
+        """The file to commit to."""
+        if self.path is None:
+            raise RuntimeError("no file on disk to write to")
+        return self.path
 
     @abstractmethod
     def close(self) -> None: ...

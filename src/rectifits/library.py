@@ -45,9 +45,10 @@ import importlib
 import importlib.metadata
 import types
 import weakref
+from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Callable
+from typing import Any
 
 from astropy.io import fits
 
@@ -75,7 +76,7 @@ def is_hdf5(obj: Any) -> bool:
     return type(obj).__module__.split(".")[0] == "h5py"
 
 
-_IN_MEMORY: "weakref.WeakSet" = weakref.WeakSet()  # h5py.Files rectifits made in memory
+_IN_MEMORY: weakref.WeakSet = weakref.WeakSet()  # h5py.Files rectifits made in memory
 
 
 def memory_file(data: bytes):
@@ -341,9 +342,10 @@ def from_config(path: Path) -> Rectifier:
 def _from_module(mod: types.ModuleType, name: str | None = None) -> Rectifier:
     versions = getattr(mod, "VERSIONS", None)
     if versions is None:
-        if not getattr(mod, "__file__", None):
+        file = getattr(mod, "__file__", None)
+        if not file:
             raise LookupError(f"{mod.__name__} has no VERSIONS and no __file__ to find versions/ next to")
-        versions = Path(mod.__file__).parent / "versions"
+        versions = Path(file).parent / "versions"
     return Rectifier(
         RevisionGraph.from_directory(Path(versions)),
         stamp_key=getattr(mod, "STAMP_KEY", None),

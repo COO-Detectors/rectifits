@@ -147,7 +147,7 @@ def fits_verify_fix(op: Operations) -> list[str]:
     import warnings
 
     from rectifits.adapters.fits import FitsAdapter
-    from rectifits.ops import _ABSENT, UNPARSABLE, Change
+    from rectifits.ops import _ABSENT, Change
 
     if not isinstance(op.adapter, FitsAdapter):
         raise TypeError("fits_verify_fix needs a FITS file")

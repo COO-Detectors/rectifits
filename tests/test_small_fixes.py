@@ -10,14 +10,13 @@ import pytest
 from astropy.io import fits
 
 import rectifits
+from conftest import write_rev
 from rectifits import helpers
 from rectifits.adapters import adapter_for
 from rectifits.adapters.fits import FitsAdapter
 from rectifits.cli import main
 from rectifits.ops import Operations
 from rectifits.revision import RevisionError, RevisionGraph
-
-from conftest import write_rev
 
 SET_A = 'revision = "r1"\ndown_revision = None\ndef upgrade(op):\n    op.set("A", 1)\n'
 
@@ -264,3 +263,19 @@ def test_hdf5_names_differing_only_in_case(tmp_path):
         a.commit()
     with h5py.File(tmp_path / "x.h5") as f:
         assert dict(f.attrs) == {"Gain": 1}
+
+
+def test_merging_base_is_refused(project, capsys):
+    write_rev(project, "r1.yaml", "revision: r1\nupgrade: []\n")
+    before = sorted((project / "migrations" / "versions").iterdir())
+    assert main(["merge", "base", "r1"]) == 1
+    assert "Cannot merge 'base'" in capsys.readouterr().err
+    assert sorted((project / "migrations" / "versions").iterdir()) == before
+
+
+def test_sidecar_stamp_needs_a_path(tmp_path):
+    from rectifits.config import Config
+    from rectifits.stamp import StampStore
+
+    with pytest.raises(ValueError, match="sidecar"):
+        StampStore(Config(root=tmp_path, versions=tmp_path, stamp="sidecar"))

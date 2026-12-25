@@ -12,8 +12,9 @@ import os
 import re
 import shutil
 import warnings
+from collections.abc import Iterator
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 from astropy import log
 from astropy.io import fits
@@ -86,7 +87,7 @@ class FitsAdapter(HeaderAdapter):
         self._touched: set[int] = set()
 
     @classmethod
-    def from_hdulist(cls, hdul: fits.HDUList, stamp_key: str | None = None) -> "FitsAdapter":
+    def from_hdulist(cls, hdul: fits.HDUList, stamp_key: str | None = None) -> FitsAdapter:
         """Wrap an HDUList the caller already has. Edits go straight into its headers;
         the adapter never writes to disk and never closes the HDUList."""
         self = cls.__new__(cls)
@@ -320,26 +321,27 @@ class FitsAdapter(HeaderAdapter):
     def commit(self) -> None:
         if not self.writable:
             raise RuntimeError("commit() on a read-only adapter")
-        check_replaceable(self.path)
+        path = self._own_path()
+        check_replaceable(path)
         # Refresh CHECKSUM/DATASUM where they existed, so edited files still verify.
         for idx in self._touched:
             h = self._hdul[idx].header
             if "CHECKSUM" in h or "DATASUM" in h:
                 self._hdul[idx].add_checksum()
-        tmp = self.path.with_name(f".{self.path.name}.rectifits-tmp")
+        tmp = path.with_name(f".{path.name}.rectifits-tmp")
         try:
-            with open(self.path, "rb") as f:
+            with open(path, "rb") as f:
                 gzipped = f.read(2) == b"\x1f\x8b"
             with open(tmp, "wb") as f:
                 if gzipped:  # astropy would go by the temporary file's name, and not compress
-                    with gzip.GzipFile(self.path.name.removesuffix(".gz"), "wb", fileobj=f) as z:
+                    with gzip.GzipFile(path.name.removesuffix(".gz"), "wb", fileobj=f) as z:
                         self._hdul.writeto(z, output_verify="silentfix")
                 else:
                     self._hdul.writeto(f, output_verify="silentfix")
                 f.flush()
                 os.fsync(f.fileno())
-            shutil.copymode(self.path, tmp)
-            os.replace(tmp, self.path)
+            shutil.copymode(path, tmp)
+            os.replace(tmp, path)
         finally:
             tmp.unlink(missing_ok=True)
 

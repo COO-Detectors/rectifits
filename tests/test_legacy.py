@@ -108,7 +108,7 @@ def test_downgrade_restores_exactly(rf, tmp_path):
         after = [c for c in cards(hdul) if c[0] != "RECTREV"]
     # r1's downgrade never un-deletes OLDKEY, so its marker stays; the rest is exact
     assert [c for c in after if c[0] != "OLDKEY"] == [c for c in before if c[0] != "OLDKEY"]
-    assert dict((k, c) for k, _, c in after)["OLDKEY"] == "DEPRECATED[r1]: obsolete"
+    assert {k: c for k, _, c in after}["OLDKEY"] == "DEPRECATED[r1]: obsolete"
 
 
 def test_drop_and_restore_deprecated(rf, tmp_path):

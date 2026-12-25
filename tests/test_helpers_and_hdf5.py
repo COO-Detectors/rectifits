@@ -1,12 +1,11 @@
 import numpy as np
 import pytest
 
+from conftest import make_bad_fits
 from rectifits import helpers
 from rectifits.adapters import adapter_for
 from rectifits.helpers import _iso_date
 from rectifits.ops import Operations
-
-from conftest import make_bad_fits
 
 
 @pytest.mark.parametrize(

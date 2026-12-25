@@ -25,7 +25,9 @@ class ApplyResult:
         return bool(self.applied)
 
 
-def plan(graph: RevisionGraph, current: str | None, target: str | None, direction: str) -> tuple[str | None, list[Revision]]:
+def plan(
+    graph: RevisionGraph, current: str | None, target: str | None, direction: str
+) -> tuple[str | None, list[Revision]]:
     if current is not None and current not in graph.revs:
         raise RevisionError(f"stamped with unknown revision {current}")
     dest = graph.resolve(target, current)

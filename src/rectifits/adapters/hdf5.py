@@ -32,9 +32,10 @@ import base64
 import json
 import os
 import shutil
+from collections.abc import Iterator
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Iterator
+from typing import Any
 
 import numpy as np
 
@@ -86,7 +87,7 @@ def same_value(a: Any, b: Any) -> bool:
         return a.dtype.kind == b.dtype.kind and bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc"))
     if isinstance(a, list) or isinstance(b, list):
         return isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and all(
-            same_value(x, y) for x, y in zip(a, b))
+            same_value(x, y) for x, y in zip(a, b, strict=True))
     return _kind(a) == _kind(b) and bool(a == b or (a != a and b != b))  # NaN equals NaN
 
 
@@ -129,7 +130,7 @@ class _Stored:
     data: np.ndarray | None  # None: an empty (null dataspace) attribute
 
     @classmethod
-    def read(cls, attrs, key: str) -> "_Stored":
+    def read(cls, attrs, key: str) -> _Stored:
         raw = attrs[key]
         aid = attrs.get_id(key)
         data = None
@@ -144,7 +145,7 @@ class _Stored:
         return cls(to_python(raw), raw, aid.get_type().copy(), data)
 
     @classmethod
-    def from_type(cls, value: Any, storage: str) -> "_Stored":
+    def from_type(cls, value: Any, storage: str) -> _Stored:
         """From a value and the :attr:`storage` text archived with it."""
         tid = _h5py().h5t.decode(base64.b64decode(storage))
         data = np.array(_encode(value), dtype=tid.dtype)
@@ -182,7 +183,7 @@ class Hdf5Adapter(HeaderAdapter):
         self._stored: dict[tuple[str, str], _Stored] = {}
 
     @classmethod
-    def from_file(cls, f, stamp_key: str | None = None) -> "Hdf5Adapter":
+    def from_file(cls, f, stamp_key: str | None = None) -> Hdf5Adapter:
         """Library mode: edit an open h5py.File (commit writes into it, nowhere else)."""
         path = Path(f.filename) if isinstance(f.filename, str) and f.filename else None
         return cls(path, writable=True, stamp_key=stamp_key, _file=f)
@@ -202,7 +203,7 @@ class Hdf5Adapter(HeaderAdapter):
         return self._f[self._path(unit)].attrs
 
     def units(self) -> list[Unit]:
-        out = ["/"]
+        out: list[Unit] = ["/"]
         self._f.visit(lambda name: out.append("/" + name))
         return out
 
@@ -272,8 +273,10 @@ class Hdf5Adapter(HeaderAdapter):
 
     def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str, Any]:
         value, stored = self.get(key, unit), self._storage(key, unit)
-        exact = stored is not None and stored.data is not None and same_value(stored.value, value)
-        text = card_to_json(key, value, self.get_comment(key, unit), stored.storage if exact else None)
+        storage = None
+        if stored is not None and stored.data is not None and same_value(stored.value, value):
+            storage = stored.storage
+        text = card_to_json(key, value, self.get_comment(key, unit), storage)
         self.delete(key, unit)
         return None, text, text
 
@@ -362,7 +365,7 @@ class Hdf5Adapter(HeaderAdapter):
             new = None if exact else _storable(value, stored.raw if stored is not None else old)
             if old is not None:
                 del attrs[key]  # so a changed shape or type can be written
-            if exact:
+            if stored is not None and exact:
                 stored.write(f[path], key)
             else:
                 attrs[key] = new
@@ -392,7 +395,7 @@ class Hdf5Adapter(HeaderAdapter):
 
     def _commit_by_copy(self) -> None:
         h5py = _h5py()
-        path = self.path
+        path = self._own_path()
         check_replaceable(path)
         tmp = path.with_name(f".{path.name}.rectifits-tmp")
         self._f.close()

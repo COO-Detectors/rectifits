@@ -23,10 +23,10 @@ YAML (see ``rectifits.yamlrev`` for the step vocabulary)::
 from __future__ import annotations
 
 import importlib.util
+from collections.abc import Callable
 from dataclasses import dataclass
 from graphlib import TopologicalSorter
 from pathlib import Path
-from typing import Callable
 
 import yaml
 
@@ -63,6 +63,8 @@ def _as_tuple(v) -> tuple[str, ...]:
 
 def load_python(path: Path) -> Revision:
     spec = importlib.util.spec_from_file_location(f"rectifits_rev_{path.stem}", path)
+    if spec is None or spec.loader is None:
+        raise RevisionError(f"{path.name}: not a Python file")
     mod = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(mod)
     try:
@@ -122,7 +124,7 @@ class RevisionGraph:
         self._order = list(TopologicalSorter({r.id: set(r.down) for r in revisions}).static_order())
 
     @classmethod
-    def from_directory(cls, directory: Path) -> "RevisionGraph":
+    def from_directory(cls, directory: Path) -> RevisionGraph:
         directory = Path(directory)
         revs = []
         for p in sorted(directory.glob("*")):

@@ -4,11 +4,10 @@ import numpy as np
 import pytest
 from astropy.io import fits
 
+from conftest import write_rev
 from rectifits.cli import main
 from rectifits.config import load_config
 from rectifits.revision import RevisionError, RevisionGraph
-
-from conftest import write_rev
 
 REV1 = '''
 from rectifits import helpers

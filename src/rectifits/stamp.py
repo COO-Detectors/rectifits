@@ -47,7 +47,11 @@ class Sidecar:
 class StampStore:
     def __init__(self, config: Config):
         self.config = config
-        self.sidecar = Sidecar(config.sidecar, config.root) if config.uses_sidecar else None
+        self.sidecar: Sidecar | None = None
+        if config.uses_sidecar:
+            if config.sidecar is None:
+                raise ValueError(f"stamp = {config.stamp!r} needs a sidecar path")
+            self.sidecar = Sidecar(config.sidecar, config.root)
 
     def read(self, file: Path, adapter: HeaderAdapter) -> str | None:
         in_file = adapter.read_stamp() if self.config.uses_file_stamp else None

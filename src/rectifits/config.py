@@ -28,6 +28,8 @@ def canonical(p: Path) -> Path:
     """
     p = Path(p).absolute()
     return p.parent.resolve() / p.name
+
+
 STAMP_MODES = ("file", "sidecar", "both")
 
 
@@ -53,7 +55,7 @@ class Config:
     def resolve_files(self, explicit: list[str] | None = None) -> list[Path]:
         """Files named on the command line, else the configured globs."""
         if explicit:
-            return [canonical(p) for p in explicit]
+            return [canonical(Path(p)) for p in explicit]
         out: list[Path] = []
         for pattern in self.files:
             out.extend(sorted(self.root.glob(pattern)))

@@ -8,7 +8,7 @@ import re
 import sys
 import uuid
 from collections import Counter
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 from rectifits import runner
@@ -75,7 +75,13 @@ upgrade:
 def _rf(cfg: Config) -> Rectifier:
     if not cfg.package and not cfg.versions.is_dir():
         raise SystemExit(f"Versions directory {cfg.versions} not found; run 'rectifits init'")
+    assert cfg.path is not None  # load_config sets it
     return from_config(cfg.path)
+
+
+def _versions(rf: Rectifier) -> Path:
+    assert rf.versions is not None  # from_config sets it
+    return rf.versions
 
 
 def _short(rev: str | None) -> str:
@@ -105,7 +111,7 @@ def _python_script(rev: str, down, down_str: str, message: str, created: str) ->
 def cmd_revision(args) -> int:
     cfg = load_config(args.config)
     rf = _rf(cfg)
-    graph, versions = rf.graph, rf.versions
+    graph, versions = rf.graph, _versions(rf)
     rev = uuid.uuid4().hex[:12]
     if args.head:
         down = graph.resolve(args.head)
@@ -116,10 +122,11 @@ def cmd_revision(args) -> int:
             return 1
         down = heads[0] if heads else None
     slug = re.sub(r"[^a-z0-9]+", "_", args.message.lower()).strip("_")[:40] or "revision"
-    created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created = datetime.now(UTC).isoformat(timespec="seconds")
     if args.yaml:
         path = versions / f"{rev}_{slug}.yaml"
-        path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=json.dumps(down), message=json.dumps(args.message), created=created))
+        path.write_text(YAML_TEMPLATE.format(rev=rev, down_yaml=json.dumps(down),
+                                             message=json.dumps(args.message), created=created))
     else:
         path = versions / f"{rev}_{slug}.py"
         path.write_text(_python_script(rev, down, down or "<base>", args.message, created))
@@ -131,14 +138,18 @@ def cmd_merge(args) -> int:
     cfg = load_config(args.config)
     rf = _rf(cfg)
     graph = rf.graph
-    parents = tuple(graph.resolve(r) for r in (args.revisions or graph.heads))
+    resolved = [graph.resolve(r) for r in (args.revisions or graph.heads)]
+    parents = tuple(p for p in resolved if p is not None)
+    if len(parents) != len(resolved):
+        print("Cannot merge 'base': it is not a revision", file=sys.stderr)
+        return 1
     if len(parents) < 2:
         print("Need at least two revisions to merge", file=sys.stderr)
         return 1
     rev = uuid.uuid4().hex[:12]
-    created = datetime.now(timezone.utc).isoformat(timespec="seconds")
+    created = datetime.now(UTC).isoformat(timespec="seconds")
     msg = args.message or "merge " + ", ".join(p[:8] for p in parents)
-    path = rf.versions / f"{rev}_merge.py"
+    path = _versions(rf) / f"{rev}_merge.py"
     path.write_text(_python_script(rev, parents, ", ".join(parents), msg, created))
     print(f"Created {path}")
     return 0
@@ -159,7 +170,8 @@ def _report(results, dry_run: bool, verbose: bool) -> int:
                 print(f"  ok {name} (at {_short(r.start)})")
             continue
         verb = "would move" if dry_run else "moved"
-        print(f"{'DRY ' if dry_run else ''}{name}: {verb} {_short(r.start)} -> {_short(r.end)} via {len(r.applied)} revision(s)")
+        print(f"{'DRY ' if dry_run else ''}{name}: {verb} {_short(r.start)} -> {_short(r.end)} "
+              f"via {len(r.applied)} revision(s)")
         if dry_run or verbose:
             for ch in r.changes:
                 print(f"      {ch.describe()}")
@@ -289,7 +301,8 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("target", help="revision, 'base', or -N")
         s.add_argument("files", nargs="*", help="files (default: the configured globs)")
         s.add_argument("-n", "--dry-run", action="store_true", help="show changes without writing")
-        s.add_argument("--backup", action="store_true", help="keep a .bak copy of each changed file (never overwrites an earlier one)")
+        s.add_argument("--backup", action="store_true",
+                       help="keep a .bak copy of each changed file (never overwrites an earlier one)")
         s.add_argument("--copy-to", metavar="DIR",
                        help=f"copy each file into DIR (same name) and {name} the copy; "
                             "the original is left untouched (default: work in place)")

@@ -25,8 +25,9 @@ which archives the exact cards in HISTORY, so its downgrade can call
 from __future__ import annotations
 
 import re
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, field
-from typing import Any, Callable, Iterable
+from typing import Any
 
 from rectifits.adapters.base import UNPARSABLE, HeaderAdapter, Unit
 
@@ -320,7 +321,8 @@ class Operations:
         names = [k for k in self.adapter.keys(u) if k.upper() == _bare(old).upper()]
         name = names[nth_pos] if len(names) == len(values) > nth_pos else old
         new_nth = self.adapter.rename_key(old, new, u, nth)
-        self.changes.append(Change("rename", u, name, values[nth], values[nth], new_key=new, nth=nth_pos, new_nth=new_nth))
+        self.changes.append(Change("rename", u, name, values[nth], values[nth], new_key=new,
+                                   nth=nth_pos, new_nth=new_nth))
         return True
 
     def drop_duplicates(self, key: str, unit: Unit | None = None, nth: int = 0) -> int:
@@ -420,7 +422,8 @@ class Operations:
     def deprecated(self, unit: Unit | None = None) -> list[Deprecation]:
         """Every card carrying a deprecation marker, in header order."""
         u = self._u(unit)
-        out, seen = [], {}
+        out: list[Deprecation] = []
+        seen: dict[str, int] = {}
         for key, value, comment in self.adapter.cards(u):
             n = seen.get(key.upper(), 0)
             seen[key.upper()] = n + 1
@@ -620,6 +623,7 @@ class Operations:
         """
         for ch in reversed(changes):
             if ch.action == "rename":
+                assert ch.new_key is not None
                 self.adapter.rename_key(ch.new_key, ch.key, ch.unit, ch.new_nth)
             elif ch.action == "comment":
                 self.adapter.set_comment(ch.key, ch.old_comment or "", ch.unit, ch.nth)
@@ -631,6 +635,7 @@ class Operations:
             elif ch.action == "add_commentary":
                 self.adapter.delete_commentary(ch.key, ch.new, ch.unit)
             elif ch.action == "delete_commentary":
+                assert ch.position is not None
                 self.adapter.insert_commentary(ch.key, ch.old, ch.position, ch.unit)
             elif ch.action == "insert_card" or ch.old is _ABSENT:
                 if ch.position is None:

@@ -136,13 +136,13 @@ def stamp(config: Config, rf: Rectifier, files: list[Path], target: str) -> list
     for path in files:
         try:
             # With the stamp only in the sidecar, the file itself (perhaps read-only) isn't written.
-            in_file = config.uses_file_stamp
-            with adapter_for(path, writable=in_file, stamp_key=stamp_key) as adapter:
-                before = adapter.read_stamp() if in_file else store.sidecar.get(path)
-                if in_file:
+            sidecar = None if config.uses_file_stamp else store.sidecar
+            with adapter_for(path, writable=sidecar is None, stamp_key=stamp_key) as adapter:
+                before = adapter.read_stamp() if sidecar is None else sidecar.get(path)
+                if sidecar is None:
                     store.write(path, adapter, dest)
                 else:
-                    store.sidecar.set(path, dest)
+                    sidecar.set(path, dest)
             results.append(FileResult(path, before, dest))
         except Exception as e:
             results.append(FileResult(path, None, None, error=f"{type(e).__name__}: {e}"))

@@ -7,6 +7,21 @@ on:
   workflow_dispatch:
 
 jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0  # version comes from git tags (hatch-vcs)
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"  # the oldest supported, so newer features are caught
+      - name: Lint
+        run: uv run --extra dev ruff check --output-format=github
+      - name: Type check
+        if: ${{ !cancelled() }}
+        run: uv run --extra dev mypy
+
   pytest:
     runs-on: ubuntu-latest
     strategy:
@@ -21,4 +36,9 @@ jobs:
         with:
           python-version: ${{ matrix.python }}
       - name: Run tests
-        run: uv run --extra dev pytest -q
+        run: uv run --extra dev pytest -q --cov
+      - name: Coverage summary
+        if: ${{ !cancelled() && matrix.python == '3.14' }}
+        run: |
+          echo "## Coverage" >> "$GITHUB_STEP_SUMMARY"
+          uv run --extra dev coverage report --format=markdown --fail-under=0 >> "$GITHUB_STEP_SUMMARY"

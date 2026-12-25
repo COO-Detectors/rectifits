@@ -6,9 +6,8 @@ import pytest
 from astropy.io import fits
 
 import rectifits
+from conftest import make_bad_fits
 from rectifits.cli import main
-
-from conftest import make_bad_fits, write_rev
 
 REV1 = '''
 revision = "r1"
