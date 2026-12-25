@@ -256,7 +256,8 @@ class Operations:
         No-op if ``old`` is absent. ``nth`` picks one of several cards with the same
         name (``-1`` = the last). Renaming to a different case of the same name is
         allowed. If ``new`` already exists: error, or replace it (``overwrite``), or
-        keep both (``duplicate_ok``; FITS only).
+        keep both (``duplicate_ok``; FITS only). Overwriting a legacy ``new`` keeps its
+        card and puts the value in ``FIX <NEW>``, as :meth:`set` does.
 
         Legacy ``old``: the original card stays (marked deprecated) and ``new`` is added
         after it. Renaming back onto a legacy card that was deprecated in favour of
@@ -269,15 +270,28 @@ class Operations:
         same_name = _bare(old).upper() == _bare(new).upper()
 
         if self.is_legacy(new) and not same_name and self.adapter.has(new, u):
-            dep = self._deprecation(new, u)
-            if dep is not None and dep.replaced_by(old):
-                self._delete(old, u)
-                self._undeprecate(new, u, replacement=old)
+            # The deprecated card need not be the first of its name (FITS duplicates).
+            deps = [d for d in self.deprecated(u)
+                    if d.key.upper() == _bare(new).upper() and d.replaced_by(old)]
+            if deps:
+                self._delete_nth(old, u, nth, len(values))
+                self._set_comment(new, deps[0].original_comment, u, deps[0].nth)
                 return True
 
+        if self.is_legacy(old) and same_name:
+            return False  # lookups are case-insensitive: nothing for readers to gain
+
+        if overwrite and not duplicate_ok and not same_name and self.is_legacy(new) and self.adapter.has(new, u):
+            nth_pos = nth if nth >= 0 else len(values) + nth
+            value = self.get(old, unit=u) if nth_pos == 0 else values[nth_pos]
+            self.set(new, value, self._original_comment(old, u, nth_pos), unit=u)
+            if self.is_legacy(old):
+                self.deprecate(old, replacement=new, unit=u, nth=nth_pos)
+            else:
+                self._delete_nth(old, u, nth, len(values))
+            return True
+
         if self.is_legacy(old):
-            if same_name:
-                return False  # lookups are case-insensitive: nothing for readers to gain
             if self.adapter.has(new, u) and not duplicate_ok:
                 if not overwrite:
                     raise KeyError(f"Cannot rename {old} -> {new}: {new} already exists in unit {u}")
@@ -293,39 +307,46 @@ class Operations:
             if not overwrite:
                 raise KeyError(f"Cannot rename {old} -> {new}: {new} already exists in unit {u}")
             self._delete(new, u)
-        new_nth = self.adapter.rename_key(old, new, u, nth)
         nth_pos = nth if nth >= 0 else len(values) + nth
-        self.changes.append(Change("rename", u, old, values[nth], values[nth], new_key=new, nth=nth_pos, new_nth=new_nth))
+        # The name as the card spells it (lookups ignore case), so undoing restores that.
+        names = [k for k in self.adapter.keys(u) if k.upper() == _bare(old).upper()]
+        name = names[nth_pos] if len(names) == len(values) > nth_pos else old
+        new_nth = self.adapter.rename_key(old, new, u, nth)
+        self.changes.append(Change("rename", u, name, values[nth], values[nth], new_key=new, nth=nth_pos, new_nth=new_nth))
         return True
 
-    def drop_duplicates(self, key: str, unit: Unit | None = None) -> int:
+    def drop_duplicates(self, key: str, unit: Unit | None = None, nth: int = 0) -> int:
         """Remove every later card called ``key`` whose value equals the first one's
         (FITS headers can repeat a keyword; readers only see the first). Repeats with a
-        different value are left alone. Returns how many cards were removed."""
+        different value are left alone. ``nth`` compares with, and keeps, that occurrence
+        instead of the first. Returns how many cards were removed."""
         u = self._u(unit)
         values = self.adapter.get_all(key, u)
         removed = 0
-        for nth in range(len(values) - 1, 0, -1):  # back to front: earlier indices stay valid
-            if _same(values[nth], values[0]):
-                pos, image = self.adapter.delete_card(key, u, nth)
+        for i in range(len(values) - 1, nth, -1):  # back to front: earlier indices stay valid
+            if _same(values[i], values[nth]):
+                pos, image = self.adapter.delete_card(key, u, i)
                 self.changes.append(Change("delete_card", u, key, old=image, nth=pos if pos is not None else -1))
                 removed += 1
         return removed
 
     def duplicate(
-        self, key: str, before: str | None = None, unit: Unit | None = None, comment: str | None = None
+        self, key: str, before: str | None = None, unit: Unit | None = None, comment: str | None = None,
+        nth: int = 0,
     ) -> bool:
-        """Insert a copy of ``key``'s first card just before ``before`` (or at the end):
-        the inverse of :meth:`drop_duplicates` in a downgrade. The copy gets the first
-        card's comment unless ``comment`` is given. FITS only."""
+        """Insert a copy of ``key``'s first card (or occurrence ``nth``) just before
+        ``before`` (or at the end): the inverse of :meth:`drop_duplicates` in a downgrade.
+        The copy gets that card's comment unless ``comment`` is given. FITS only."""
         from astropy.io import fits
 
         u = self._u(unit)
         cards = [c for c in self.adapter.cards(u) if c[0].upper() == _bare(key).upper()]
-        if not cards:
+        if len(cards) <= nth:
             return False
-        _, value, first_comment = cards[0]
-        card = fits.Card(cards[0][0], value, (first_comment if comment is None else comment) or "")
+        name, value, own_comment = cards[nth]
+        if len(name) > 8 or name != name.upper():
+            name = f"HIERARCH {name}"  # keeps its case, and astropy doesn't warn
+        card = fits.Card(name, value, (own_comment if comment is None else comment) or "")
         pos = self.adapter.card_index(before, u) if before and self.adapter.has(before, u) else None
         self.adapter.insert_card(pos, card, u)
         self.changes.append(Change("insert_card", u, card.keyword, new=card.image, nth=pos if pos is not None else -1))
@@ -528,6 +549,14 @@ class Operations:
         comment = self.adapter.get_comment(key, u)
         self.adapter.delete(key, u)
         self.changes.append(Change("delete", u, key, old, _ABSENT, None, comment))
+
+    def _delete_nth(self, key: str, u: Unit, nth: int, count: int) -> None:
+        """Remove one of the ``count`` cards called ``key``, leaving the others."""
+        if count == 1:
+            self._delete(key, u)
+            return
+        pos, image = self.adapter.delete_card(key, u, nth)
+        self.changes.append(Change("delete_card", u, key, old=image, nth=pos if pos is not None else -1))
 
     def _insert_after(self, anchor: str, nth: int, key: str, value: Any, comment: str | None, u: Unit) -> None:
         self.adapter.insert_after(anchor, nth, key, value, comment, u)

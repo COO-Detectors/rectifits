@@ -12,7 +12,8 @@ Each step is a one-key mapping. Every step accepts an optional ``unit``
 - ``history: {text: "..."}``
 
 Revisions made only of ``rename``, ``move`` and ``history`` steps invert
-automatically, so their ``downgrade`` can be omitted.
+automatically, so their ``downgrade`` can be omitted. Not with ``overwrite: true``: the
+value that was replaced can't be brought back.
 """
 
 from __future__ import annotations
@@ -74,6 +75,8 @@ def invert_steps(steps: list[dict]) -> list[dict] | None:
         (name, a), = step.items()
         a = dict(a or {})
         unit = {"unit": a["unit"]} if "unit" in a else {}
+        if a.get("overwrite"):
+            return None  # the overwritten value is lost
         if name == "rename":
             out.append({"rename": {"from": a["to"], "to": a["from"], **unit}})
         elif name == "move":

@@ -282,7 +282,7 @@ def build_parser() -> argparse.ArgumentParser:
             s.add_argument("target", help="revision, 'base', or -N")
         s.add_argument("files", nargs="*", help="files (default: the configured globs)")
         s.add_argument("-n", "--dry-run", action="store_true", help="show changes without writing")
-        s.add_argument("--backup", action="store_true", help="keep a .bak copy of each changed file")
+        s.add_argument("--backup", action="store_true", help="keep a .bak copy of each changed file (never overwrites an earlier one)")
         s.add_argument("--copy-to", metavar="DIR",
                        help=f"copy each file into DIR (same name) and {name} the copy; "
                             "the original is left untouched (default: work in place)")

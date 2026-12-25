@@ -230,3 +230,115 @@ def test_adapter_from_file_edits_given_object(tmp_path):
     assert f.attrs["count"] == 11 and f.attrs["count"].dtype == np.int16
     assert a.get_comment("count", "/") == "a note"
     f.close()
+
+
+def stored(path):
+    """Each root attribute's exact HDF5 type, shape and raw bytes."""
+    out = {}
+    with h5py.File(path) as f:
+        for k in f.attrs:
+            aid = f.attrs.get_id(k)
+            data = None
+            if aid.shape is not None:
+                arr = np.empty(aid.shape, dtype=aid.dtype)
+                aid.read(arr)
+                data = arr.tolist() if arr.dtype.kind == "O" else arr.tobytes()
+            out[k] = (aid.get_type().encode(), aid.shape, data)
+    return out
+
+
+def edit(path, fn, revision="r1"):
+    with adapter_for(path, writable=True) as a:
+        op = Operations(a, revision=revision)
+        fn(op)
+        a.commit()
+
+
+@pytest.fixture
+def odd(tmp_path):
+    """Attributes whose storage is easy to lose."""
+    p = tmp_path / "odd.h5"
+    with h5py.File(p, "w") as f:
+        f.attrs["latin"] = np.bytes_(b"\xb0C")  # not UTF-8
+        f.attrs["fixed"] = np.array([b"a", b"bc"])
+        f.attrs["grid"] = np.array([[b"a", b"b"], [b"c", b"d"]])
+        f.attrs["vlen"] = ["x", "y"]
+        f.attrs["text"] = "h\u00e9"
+        f.attrs["ascii"] = np.array("t", dtype=h5py.string_dtype("ascii"))
+        f.attrs["i16"] = np.int16(3)
+        f.attrs["big"] = np.array(3, dtype=">i2")
+        f.attrs["flag"] = np.bool_(True)
+        f.attrs["nan"] = np.float32("nan")
+        f.attrs["floats"] = np.array([1, np.nan], dtype="f4")
+    return p
+
+
+def test_rename_keeps_exact_storage(odd):
+    before = stored(odd)
+    with h5py.File(odd, "r+") as f:
+        f.attrs["none"] = h5py.Empty("f4")
+    edit(odd, lambda op: [op.rename(k, "new " + k) for k in op.keys()])
+    renamed = stored(odd)
+    assert renamed.pop("new none")[1] is None
+    assert renamed == {"new " + k: v for k, v in before.items()}
+    edit(odd, lambda op: [op.rename(k, k[4:]) for k in op.keys()])
+    after = stored(odd)
+    assert after.pop("none")[1] is None and after == before
+
+
+def test_drop_and_restore_keeps_exact_storage(odd):
+    before = stored(odd)
+
+    def drop(op):
+        for k in op.keys():
+            op.deprecate(k)
+        op.drop_deprecated()
+
+    def restore(op):
+        op.restore_dropped()
+        for k in op.keys():
+            op.undeprecate(k)
+
+    edit(odd, drop)
+    assert set(stored(odd)) == {COMMENTARY_ATTR}
+    edit(odd, restore)
+    assert stored(odd) == before
+
+
+def test_restores_archives_without_a_stored_type(odd):
+    """Archives written before the type was recorded hold only key, value and comment."""
+    edit(odd, lambda op: op.add_commentary('RFDROP r1 0 1/1 |["old", 7, "DEPRECATED[r0]"]|', "HISTORY"))
+    edit(odd, lambda op: op.restore_dropped())
+    with h5py.File(odd) as f:
+        assert f.attrs["old"] == 7
+
+
+def test_value_too_large_for_the_old_type_is_widened(odd):
+    edit(odd, lambda op: op.set("i16", 100000))
+    with h5py.File(odd) as f:
+        assert f.attrs["i16"] == 100000
+
+
+def test_editing_text_that_is_not_utf8_keeps_its_bytes(odd):
+    edit(odd, lambda op: (op.set("latin", op.get("latin") + "!"), op.set("text", op.get("latin"))))
+    with h5py.File(odd) as f:
+        assert f.attrs["latin"] == b"\xb0C!" and f.attrs["text"] == b"\xb0C!"
+
+
+def test_rename_then_edit_keeps_the_type(odd):
+    edit(odd, lambda op: (op.rename("i16", "n"), op.set("n", 4)))
+    with h5py.File(odd) as f:
+        assert f.attrs["n"] == 4 and f.attrs["n"].dtype == np.int16
+
+
+def test_failed_revision_reverts_dropped_attribute(odd):
+    before = stored(odd)
+
+    def fn(op):
+        op.rename("fixed", "f2")
+        op.deprecate("latin")
+        op.drop_deprecated()
+        op.revert(op.changes)
+
+    edit(odd, fn)
+    assert stored(odd) == before

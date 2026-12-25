@@ -84,9 +84,12 @@ def _migrate_copy(config, rf, store, path, copy_to, target, direction) -> FileRe
                               start=start, context_path=path)
     except BaseException:
         dest.unlink(missing_ok=True)
+        if config.uses_sidecar:
+            store.sidecar.set(dest, None)  # the copy is gone, so is its entry
         raise
     if not result.applied and config.uses_sidecar:
         store.sidecar.set(dest, start)  # already at target: still record the copy's revision
+        store.save()
     result.path, result.copy = path, dest
     return result
 
@@ -107,9 +110,19 @@ def _migrate_one(config, rf, store, path, target, direction, dry_run, backup,
         result = FileResult(path, r.start, r.end, r.applied, r.changes)
         if r.applied and not dry_run:
             if backup:
-                shutil.copy2(path, path.with_name(path.name + ".bak"))
+                shutil.copy2(path, _backup_path(path))
             store.write(path, adapter, r.end)  # commits, then updates the sidecar
         return result
+
+
+def _backup_path(path: Path) -> Path:
+    """``a.fits.bak``, or ``a.fits.1.bak``, ``a.fits.2.bak``, ... if that is taken: an
+    earlier backup (the first is the original file) is never overwritten."""
+    candidate, n = path.with_name(f"{path.name}.bak"), 0
+    while candidate.exists() or candidate.is_symlink():
+        n += 1
+        candidate = path.with_name(f"{path.name}.{n}.bak")
+    return candidate
 
 
 def stamp(config: Config, rf: Rectifier, files: list[Path], target: str) -> list[FileResult]:

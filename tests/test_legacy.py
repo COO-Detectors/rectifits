@@ -259,3 +259,51 @@ def test_drop_duplicates_and_duplicate_round_trip():
     assert [c.keyword for c in hdul[1].header.cards].count("EXTNAME") == 1
     assert op.duplicate("EXTNAME", before="CHANNEL", unit=1)
     assert [c.image for c in hdul[1].header.cards] == before
+
+
+def _op(cards, legacy=()):
+    from rectifits.adapters.fits import FitsAdapter
+
+    hdul = fits.HDUList([fits.PrimaryHDU(header=fits.Header([fits.Card(*c) for c in cards]))])
+    return Operations(FitsAdapter.from_hdulist(hdul), revision="r1", legacy=frozenset(legacy)), hdul
+
+
+@pytest.mark.parametrize("new_is_legacy_too", [False, True])
+def test_overwriting_a_legacy_key_keeps_its_card(new_is_legacy_too):
+    op, hdul = _op([("SEQNUM", "15", "as written"), ("NEWSEQ", 15, "typed")],
+                   ["SEQNUM"] + ["NEWSEQ"] * new_is_legacy_too)
+    before = cards(hdul)
+    assert op.rename("NEWSEQ", "SEQNUM", overwrite=True)
+    h = hdul[0].header
+    assert h["SEQNUM"] == "15" and h.comments["SEQNUM"] == "DEPRECATED[r1]: use FIX SEQNUM | as written"
+    assert h["FIX SEQNUM"] == 15 and h.comments["FIX SEQNUM"] == "typed"
+    assert ("NEWSEQ" in h) == new_is_legacy_too
+    op.revert(op.changes)
+    assert sorted(map(str, cards(hdul))) == sorted(map(str, before))
+
+
+def test_rename_back_onto_a_later_duplicate_of_a_legacy_key():
+    """The deprecated card may not be the first of its name."""
+    op, hdul = _op([("SEQNUM", 1), ("X", 0), ("SEQNUM", 2, "second")], ["SEQNUM"])
+    before = cards(hdul)
+    op.rename("SEQNUM", "ARC seq", nth=1)
+    assert op.rename("ARC seq", "SEQNUM", duplicate_ok=True)
+    assert cards(hdul) == before
+
+
+def test_drop_duplicates_and_duplicate_with_nth():
+    op, hdul = _op([("ILLUM", "True"), ("ILLUM", 1, "archon"), ("ILLUM", 1, "archon"), ("END_", 0)])
+    before = cards(hdul)
+    assert op.drop_duplicates("ILLUM") == 0  # nothing repeats the first card
+    assert op.drop_duplicates("ILLUM", nth=1) == 1
+    assert op.get_all("ILLUM") == ["True", 1]
+    assert op.duplicate("ILLUM", before="END_", nth=1)
+    assert cards(hdul) == before
+
+
+def test_undoing_a_rename_restores_the_cards_own_spelling():
+    op, hdul = _op([("SCISTART", 0)])
+    before = [c.image for c in hdul[0].header.cards]
+    op.rename("SciStart", "ARC SciStart")
+    op.revert(op.changes)
+    assert [c.image for c in hdul[0].header.cards] == before

@@ -15,6 +15,7 @@ from typing import Any, Iterator
 from astropy import log
 from astropy.io import fits
 from astropy.io.fits.verify import VerifyWarning
+from astropy.utils.exceptions import AstropyUserWarning
 
 from rectifits.adapters.base import HeaderAdapter, Unit
 
@@ -155,9 +156,9 @@ class FitsAdapter(HeaderAdapter):
             raise KeyError(f"{old!r} has {len(occ)} occurrence(s); no occurrence {nth}") from None
         card = h.cards[i]
         del h[i]
-        # astropy logs (not warns) when a keyword is duplicated; duplicates are deliberate here.
+        # astropy warns when a keyword is duplicated; duplicates are deliberate here.
         with warnings.catch_warnings(), log.log_to_list():
-            warnings.simplefilter("ignore", VerifyWarning)
+            warnings.simplefilter("ignore", AstropyUserWarning)
             h.insert(i, fits.Card(_card_name(new), card.value, card.comment))
         self._touched.add(idx)
         return self._occurrences(new, unit).index(i)
@@ -188,7 +189,7 @@ class FitsAdapter(HeaderAdapter):
         i = self._nth_index(anchor, unit, nth)
         card = fits.Card(_card_name(key), value, comment or "")
         with warnings.catch_warnings(), log.log_to_list():
-            warnings.simplefilter("ignore", VerifyWarning)
+            warnings.simplefilter("ignore", AstropyUserWarning)
             self._hdul[idx].header.insert(i + 1, card)
         self._touched.add(idx)
 
@@ -208,7 +209,7 @@ class FitsAdapter(HeaderAdapter):
         h = self._hdul[idx].header
         c = card if isinstance(card, fits.Card) else fits.Card.fromstring(card)
         with warnings.catch_warnings(), log.log_to_list():
-            warnings.simplefilter("ignore", VerifyWarning)
+            warnings.simplefilter("ignore", AstropyUserWarning)
             if position is None:
                 h.append(c, end=True)
             else:

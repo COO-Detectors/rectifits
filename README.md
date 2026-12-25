@@ -99,7 +99,8 @@ def downgrade(op):
     op.delete("TIMESYS")
 ```
 
-YAML (rename/move-only revisions need no `downgrade`, it is generated):
+YAML (rename/move-only revisions need no `downgrade`, it is generated, unless they use
+`overwrite: true`, which can't be undone):
 
 ```yaml
 revision: 8c1d0e4f2a93
@@ -119,8 +120,8 @@ upgrade:
 | `op.set_if_missing(key, value, comment=, unit=)` | add only when absent |
 | `op.delete(key, unit=)` | remove |
 | `op.rename(old, new, unit=, nth=, duplicate_ok=)` | rename, keeping value, comment and position; `nth` picks one of duplicate cards (-1 = last); case-only renames allowed |
-| `op.drop_duplicates(key, unit=)` | remove later cards repeating `key` with the same value (FITS); returns how many |
-| `op.duplicate(key, before=, unit=, comment=)` | insert a copy of `key`'s card before `before` (comment: the first card's, or `comment`): the downgrade of `drop_duplicates` |
+| `op.drop_duplicates(key, unit=, nth=)` | remove later cards repeating `key` with the same value (FITS); returns how many. `nth`: compare with, and keep, that occurrence instead of the first |
+| `op.duplicate(key, before=, unit=, comment=, nth=)` | insert a copy of `key`'s card before `before` (comment: that card's, or `comment`): the downgrade of `drop_duplicates` |
 | `op.comment_is(key, text, unit=)` | whether a card's comment is `text`, allowing for FITS cutting long comments; use in downgrades to recognise cards a revision wrote |
 | `op.get_comment(key, unit=)` / `op.set_comment(key, text, unit=)` | read or set a card's comment (on a deprecated card, sets the stored original after the marker) |
 | `op.get_all(key, unit=)` | values of every card with that name (FITS duplicates) |
@@ -147,6 +148,7 @@ Some keys are read by code you can't change yet. A revision package lists them i
 - `op.rename(K, NEW)` keeps `K` and adds `NEW` right after it
 - `op.set(K, v)` with a different value keeps `K` and writes `v` to `HIERARCH FIX K`
   right after it; `op.get(K)` returns the fixed value, `op.get_raw(K)` the original
+- `op.rename(OTHER, K, overwrite=True)` keeps `K` and writes `OTHER`'s value to `FIX K`
 - `op.delete(K)` only marks `K` deprecated; case-only renames are skipped
 
 Each kept card's comment becomes `DEPRECATED[<revision>]: use <replacement> | <old
@@ -173,8 +175,11 @@ The same revisions and `op` calls work on HDF5 files: `unit` is an object path (
 
 - Values come back as plain Python (`int`, `float`, `bool`, `str`; string arrays as
   lists, other arrays as numpy). Overwriting an attribute with a value of the same kind
-  keeps its stored type (fixed-length string, `int16`, ...), also through renames, so
-  a downgrade gives back the original file's attributes.
+  keeps its stored type (fixed-length string, `int16`, ...), or gets a wider one if the
+  value doesn't fit. Attributes that are renamed, or dropped and restored, keep their
+  exact type and bytes, so a downgrade gives back the original file's attributes.
+- Bytes that aren't valid UTF-8 are read as surrogate escapes (Latin-1 `°C` is
+  `"\udcb0C"`) and written back unchanged.
 - Attributes have no comments, so comments (deprecation markers included) are kept in
   one JSON attribute per object, `rectifits_comments`, and archived HISTORY/COMMENT
   texts (from `drop_deprecated`) in `rectifits_commentary`. Both exist only while they
@@ -199,7 +204,9 @@ Set `stamp` in `rectifits.toml`:
 
 - `--dry-run` prints a per-file diff and writes nothing.
 - FITS files are rewritten to a temporary file and renamed into place, so a failed
-  migration never leaves a half-written file. `--backup` keeps a `.bak` copy.
+  migration never leaves a half-written file. `--backup` keeps a `.bak` copy; later
+  backups are numbered (`a.fits.1.bak`), so `a.fits.bak` stays the original.
+- The sidecar is saved after every file, so an interrupted run can simply be repeated.
 - `--copy-to DIR` (upgrade and downgrade) copies each file into `DIR` under the same
   name and migrates only the copy. The copy starts from the original's revision and gets
   its own stamp (and sidecar entry); the original and its entry are not touched. Symlinks

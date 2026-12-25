@@ -8,7 +8,11 @@ Values are returned as plain Python where possible: numpy scalars become ``int``
 ``float`` or ``bool``, bytes become ``str``; arrays stay numpy arrays (string arrays
 become lists of ``str``). When a revision overwrites an attribute with a value of the
 same kind, the attribute keeps its stored type (fixed-length vs variable-length string,
-``int16`` vs ``int64``, ...), so a downgrade restores the file faithfully.
+``int16`` vs ``int64``, ...), so a downgrade restores the file faithfully. A value that
+doesn't fit the old type (100000 in an ``int16``) is stored in a wider one. An attribute
+that is only renamed, or dropped and restored, keeps its exact stored type and bytes.
+Bytes that aren't valid UTF-8 come back as surrogate escapes (``b"\\xb0C"`` ->
+``"\\udcb0C"``), which are turned back into the same bytes when written.
 
 HDF5 attributes have no comment field. Comments (deprecation markers, units notes)
 are kept in one JSON attribute per object, ``rectifits_comments``
@@ -24,15 +28,17 @@ with :meth:`from_file` (library mode) edits the given, already-open h5py.File di
 
 from __future__ import annotations
 
+import base64
 import json
 import os
 import shutil
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Iterator
 
 import numpy as np
 
-from rectifits.adapters.base import HeaderAdapter, Unit
+from rectifits.adapters.base import HeaderAdapter, Unit, card_from_json, card_to_json
 
 DEFAULT_STAMP_KEY = "rectifits_revision"
 COMMENTS_ATTR = "rectifits_comments"
@@ -51,11 +57,13 @@ def _h5py():
 def to_python(v: Any) -> Any:
     """An attribute value as rectifits sees it."""
     if isinstance(v, (bytes, np.bytes_)):
-        return v.decode("utf-8", errors="replace")
+        return v.decode("utf-8", errors="surrogateescape")
     if isinstance(v, np.generic):
         return v.item()
     if isinstance(v, np.ndarray) and v.dtype.kind in "OSU":
         return [to_python(x) for x in v.tolist()]
+    if isinstance(v, list):  # rows of a multi-dimensional string array
+        return [to_python(x) for x in v]
     return v
 
 
@@ -75,17 +83,19 @@ def same_value(a: Any, b: Any) -> bool:
     """Equal value *and* kind (``True`` != ``1``, ``"1"`` != ``1``)."""
     if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
         a, b = np.asarray(a), np.asarray(b)
-        return a.dtype.kind == b.dtype.kind and a.shape == b.shape and bool(np.all(a == b))
+        return a.dtype.kind == b.dtype.kind and bool(np.array_equal(a, b, equal_nan=a.dtype.kind in "fc"))
     if isinstance(a, list) or isinstance(b, list):
         return isinstance(a, list) and isinstance(b, list) and len(a) == len(b) and all(
             same_value(x, y) for x, y in zip(a, b))
-    return _kind(a) == _kind(b) and bool(a == b)
+    return _kind(a) == _kind(b) and bool(a == b or (a != a and b != b))  # NaN equals NaN
 
 
 def _storable(value: Any, old_raw: Any) -> Any:
     """``value`` in the storage type of the attribute it replaces, when the kinds match."""
     if value is None:
         raise ValueError("HDF5 attributes cannot hold None; delete the attribute instead")
+    if isinstance(value, str) and any("\udc80" <= c <= "\udcff" for c in value):
+        return np.bytes_(_encode(value))  # not text h5py can store as UTF-8
     if old_raw is None or _kind(value) != _kind(old_raw):
         return value
     if isinstance(value, str):
@@ -93,10 +103,65 @@ def _storable(value: Any, old_raw: Any) -> Any:
             return np.bytes_(value.encode("utf-8"))
         return value
     if isinstance(old_raw, np.generic) and not isinstance(value, np.ndarray):
-        cast = np.asarray(value, dtype=old_raw.dtype)[()]
+        try:
+            cast = np.asarray(value, dtype=old_raw.dtype)[()]
+        except OverflowError:  # doesn't fit: let h5py pick a wider type
+            return value
         if cast == value:
             return cast
     return value
+
+
+def _encode(v: Any) -> Any:
+    """Strings (also inside nested lists) as bytes: the inverse of :func:`to_python`."""
+    if isinstance(v, str):
+        return v.encode("utf-8", errors="surrogateescape")
+    return [_encode(x) for x in v] if isinstance(v, (list, tuple)) else v
+
+
+@dataclass
+class _Stored:
+    """An attribute exactly as stored: its HDF5 type and data, and what they read as."""
+
+    value: Any  # as rectifits sees it
+    raw: Any  # as h5py returns it
+    tid: Any  # h5py TypeID
+    data: np.ndarray | None  # None: an empty (null dataspace) attribute
+
+    @classmethod
+    def read(cls, attrs, key: str) -> "_Stored":
+        raw = attrs[key]
+        aid = attrs.get_id(key)
+        data = None
+        if aid.shape is not None:
+            data = np.empty(aid.shape, dtype=aid.dtype)
+            aid.read(data)
+            if data.dtype.kind == "O":  # strings as bytes, in case they aren't valid UTF-8
+                flat = [_encode(x) for x in data.ravel().tolist()]
+                data = np.empty(data.size, dtype=data.dtype)
+                data[:] = flat
+                data = data.reshape(aid.shape)
+        return cls(to_python(raw), raw, aid.get_type().copy(), data)
+
+    @classmethod
+    def from_type(cls, value: Any, storage: str) -> "_Stored":
+        """From a value and the :attr:`storage` text archived with it."""
+        tid = _h5py().h5t.decode(base64.b64decode(storage))
+        data = np.array(_encode(value), dtype=tid.dtype)
+        return cls(value, data[()], tid, data)
+
+    @property
+    def storage(self) -> str:
+        """The HDF5 type as text, for archiving."""
+        return base64.b64encode(self.tid.encode()).decode("ascii")
+
+    def write(self, obj, key: str) -> None:
+        h5a, h5s = _h5py().h5a, _h5py().h5s
+        if self.data is None:
+            h5a.create(obj.id, key.encode("utf-8"), self.tid, h5s.create(h5s.NULL))
+            return
+        space = h5s.create_simple(self.data.shape) if self.data.shape else h5s.create(h5s.SCALAR)
+        h5a.create(obj.id, key.encode("utf-8"), self.tid, space).write(self.data)
 
 
 class Hdf5Adapter(HeaderAdapter):
@@ -113,8 +178,8 @@ class Hdf5Adapter(HeaderAdapter):
         self._comments: dict[str, dict[str, str]] = {}  # loaded/edited per object
         self._commentary: dict[str, dict[str, list[str]]] = {}
         self._changed = False
-        # Storage type to use for a key created by a rename: the original attribute's raw value.
-        self._like: dict[tuple[str, str], Any] = {}
+        # How to store a key created by a rename or a restore: as the original attribute was.
+        self._stored: dict[tuple[str, str], _Stored] = {}
 
     @classmethod
     def from_file(cls, f, stamp_key: str | None = None) -> "Hdf5Adapter":
@@ -168,6 +233,7 @@ class Hdf5Adapter(HeaderAdapter):
         if not self.has(key, unit):
             raise KeyError(key)
         self._pending[(self._path(unit), key)] = self._DELETED
+        self._stored.pop((self._path(unit), key), None)
         self._changed = True
         self._set_comment(key, "", unit)
 
@@ -188,15 +254,35 @@ class Hdf5Adapter(HeaderAdapter):
         return iter(names)
 
     def rename_key(self, old: str, new: str, unit: Unit, nth: int = 0) -> int:
-        path = self._path(unit)
-        attrs = self._attrs(unit)
-        like = self._like.get((path, old))
-        if like is None and (path, old) not in self._pending and old in attrs:
-            like = attrs[old]
+        stored = self._storage(old, unit)
         out = super().rename_key(old, new, unit, nth)
-        if like is not None:
-            self._like[(path, new)] = like
+        if stored is not None:
+            self._stored[(self._path(unit), new)] = stored
         return out
+
+    def _storage(self, key: str, unit: Unit) -> _Stored | None:
+        """How ``key`` is stored (or will be), if it comes from an existing attribute."""
+        pk = (self._path(unit), key)
+        if pk in self._stored:
+            return self._stored[pk]
+        attrs = self._attrs(unit)
+        if self._pending.get(pk) is self._DELETED or key not in attrs:
+            return None
+        return _Stored.read(attrs, key)
+
+    def delete_card(self, key: str, unit: Unit, nth: int = 0) -> tuple[int | None, str]:
+        value, stored = self.get(key, unit), self._storage(key, unit)
+        exact = stored is not None and stored.data is not None and same_value(stored.value, value)
+        text = card_to_json(key, value, self.get_comment(key, unit), stored.storage if exact else None)
+        self.delete(key, unit)
+        return None, text
+
+    def insert_card(self, position: int | None, card: Any, unit: Unit) -> None:
+        super().insert_card(position, card, unit)
+        fields = json.loads(card) if isinstance(card, str) else card
+        if len(fields) > 3:  # archived with its stored type
+            key, value, _ = card_from_json(card)
+            self._stored[(self._path(unit), key)] = _Stored.from_type(value, fields[3])
 
     # -- comments (JSON attribute per object) ---------------------------------
     def _load_json(self, unit: Unit, attr: str, cache: dict) -> dict:
@@ -264,11 +350,18 @@ class Hdf5Adapter(HeaderAdapter):
             if value is self._DELETED:
                 if old is not None:
                     del attrs[key]
-            elif old is None or not same_value(to_python(old), value):
-                like = old if old is not None else self._like.get((path, key))
-                if old is not None:
-                    del attrs[key]  # so a changed shape or type can be written
-                attrs[key] = _storable(value, like)
+                continue
+            stored = self._stored.get((path, key))
+            if stored is None and old is not None and same_value(to_python(old), value):
+                continue
+            exact = stored is not None and same_value(stored.value, value)
+            new = None if exact else _storable(value, stored.raw if stored is not None else old)
+            if old is not None:
+                del attrs[key]  # so a changed shape or type can be written
+            if exact:
+                stored.write(f[path], key)
+            else:
+                attrs[key] = new
         for attr, cache in ((COMMENTS_ATTR, self._comments), (COMMENTARY_ATTR, self._commentary)):
             for path, d in cache.items():
                 attrs = f[path].attrs
@@ -290,7 +383,7 @@ class Hdf5Adapter(HeaderAdapter):
         self._pending.clear()
         self._comments.clear()
         self._commentary.clear()
-        self._like.clear()
+        self._stored.clear()
         self._changed = False
 
     def _commit_by_copy(self) -> None:

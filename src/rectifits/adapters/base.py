@@ -149,7 +149,8 @@ def adapter_for(path: Path, writable: bool, stamp_key: str | None = None) -> Hea
     raise ValueError(f"No adapter for file type: {path.name}")
 
 
-def card_to_json(key: str, value: Any, comment: str | None) -> str:
+def card_to_json(key: str, value: Any, comment: str | None, storage: str | None = None) -> str:
+    """``storage`` (optional) describes the format's own stored type of the value."""
     import json
 
     import numpy as np
@@ -158,7 +159,7 @@ def card_to_json(key: str, value: Any, comment: str | None) -> str:
         value = {"__ndarray__": value.tolist(), "dtype": value.dtype.str}
     elif isinstance(value, np.generic):
         value = value.item()
-    return json.dumps([key, value, comment or ""])
+    return json.dumps([key, value, comment or ""] + ([storage] if storage else []))
 
 
 def card_from_json(text: str) -> tuple[str, Any, str]:
@@ -166,7 +167,7 @@ def card_from_json(text: str) -> tuple[str, Any, str]:
 
     import numpy as np
 
-    key, value, comment = json.loads(text)
+    key, value, comment = json.loads(text)[:3]
     if isinstance(value, dict) and "__ndarray__" in value:
         value = np.array(value["__ndarray__"], dtype=value["dtype"])
     return key, value, comment

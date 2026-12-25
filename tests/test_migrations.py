@@ -291,3 +291,50 @@ def test_empty_versions_dir_says_so(project, capsys):
     assert main(["upgrade", "head", "data/a.fits"]) == 1
     out = capsys.readouterr().out
     assert "No revisions found in" in out and "package =" in out
+
+
+@pytest.mark.parametrize("mode", ["sidecar", "both"])
+def test_interrupted_run_can_be_repeated(project, monkeypatch, mode):
+    """Files finished before an interruption are recorded, so no revision runs twice."""
+    from rectifits import runner
+
+    toml = project / "rectifits.toml"
+    toml.write_text(toml.read_text().replace('stamp = "both"', f'stamp = "{mode}"'))
+    write_rev(project, "r1.py", 'revision = "r1"\ndown_revision = None\n'
+              'def upgrade(op):\n    op.set("COUNT", op.get("COUNT", 0) + 1)\n')
+    real, calls = runner._migrate_one, []
+
+    def interrupted(*args, **kwargs):
+        calls.append(1)
+        if len(calls) == 2:
+            raise KeyboardInterrupt
+        return real(*args, **kwargs)
+
+    with monkeypatch.context() as m:
+        m.setattr(runner, "_migrate_one", interrupted)
+        with pytest.raises(KeyboardInterrupt):
+            main(["upgrade"])
+    assert main(["upgrade"]) == 0
+    assert [hdr(project / "data" / f)["COUNT"] for f in ("a.fits", "b.fits")] == [1, 1]
+
+
+def test_backups_are_never_overwritten(project):
+    write_rev(project, "aaaa_fix_dates.py", REV1)
+    write_rev(project, "bbbb_exptime.yaml", REV2_YAML)
+    a = project / "data" / "a.fits"
+    versions = [a.read_bytes()]
+    assert main(["upgrade", "aaaa00000001", "data/a.fits", "--backup"]) == 0
+    versions.append(a.read_bytes())
+    assert main(["upgrade", "head", "data/a.fits", "--backup"]) == 0
+    versions.append(a.read_bytes())
+    assert main(["downgrade", "-1", "data/a.fits", "--backup"]) == 0
+    names = ["a.fits.bak", "a.fits.1.bak", "a.fits.2.bak"]
+    assert [(a.parent / n).read_bytes() for n in names] == versions
+
+
+@pytest.mark.parametrize("step", ["rename: {from: OLD, to: NEW, overwrite: true}",
+                                  "move: {key: K, from: 0, to: 1, overwrite: true}"])
+def test_overwriting_yaml_steps_are_irreversible(project, step):
+    """The replaced value is lost, so no downgrade may be generated."""
+    write_rev(project, "x.yaml", f"revision: x\nupgrade:\n  - {step}\n")
+    assert RevisionGraph.from_directory(project / "migrations" / "versions").revs["x"].downgrade is None

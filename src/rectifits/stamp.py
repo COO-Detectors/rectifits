@@ -61,13 +61,15 @@ class StampStore:
 
     def write(self, file: Path, adapter: HeaderAdapter, revision: str | None) -> None:
         """Record ``revision`` and commit the file: the in-file stamp goes into the
-        adapter, which is committed, and only then is the sidecar updated (in memory
-        until ``save()``), so a failed write never leaves the sidecar ahead of the file."""
+        adapter, which is committed, and only then is the sidecar updated and saved. So a
+        failed write never leaves the sidecar ahead of the file, and a run that is
+        interrupted later has already recorded every file it finished."""
         if self.config.uses_file_stamp:
             adapter.write_stamp(revision)
         adapter.commit()
         if self.sidecar:
             self.sidecar.set(file, revision)
+            self.sidecar.save()
 
     def save(self) -> None:
         if self.sidecar:
